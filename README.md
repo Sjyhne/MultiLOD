@@ -108,6 +108,12 @@ Create a cropped overlay on the first selected Sentinel-2 export:
 python tools/multilod_project.py s2 bergen 191158 --output /tmp/bergen_191158_s2.png
 ```
 
+Pick a random building that falls inside non-empty Sentinel-2 RGB data:
+
+```bash
+python tools/multilod_project.py s2 bergen random --seed 7 --output /tmp/bergen_random_s2.png
+```
+
 For Sentinel-2, outline-only overlays are often easier to inspect because
 individual roof-structure edges are close to or below the raster pixel size:
 
@@ -122,6 +128,7 @@ Useful options:
   export file/stem.
 - `--relative` in `s2` mode to use the relative-height roof JSON files. Aerial
   mode uses absolute roof files.
+- `--scale` in `s2` mode to enlarge the final crop for inspection.
 - `--pixel-size-mm` in `aerial` mode to override the city-specific fallback
   camera pixel size from `raw_to_map/config.py`.
 

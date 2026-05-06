@@ -29,6 +29,13 @@ python tools/multilod_project.py s2 bergen 290787 --overlay outline --output /tm
 Sentinel-2 is coarse compared with individual roof details, so outline-only
 overlays are usually more readable than full structure overlays.
 
+Use `random` to choose a building that falls inside non-empty Sentinel-2 RGB
+data:
+
+```bash
+python tools/multilod_project.py s2 bergen random --seed 7 --output /tmp/bergen_random_s2.png
+```
+
 ## Release Manifest
 
 ```bash

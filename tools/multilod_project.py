@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 import math
+import random
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -134,6 +135,14 @@ def load_building(city_root: Path, building_id: str, relative: bool) -> tuple[di
     if building_id not in structures:
         raise SystemExit(f"Building {building_id} not found in {city_root / structure_name}")
     return outlines[building_id], structures[building_id]
+
+
+def load_buildings(city_root: Path, relative: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    outline_name = "relative_roof_outline.json" if relative else "roof_outline.json"
+    structure_name = "relative_roof_structure.json" if relative else "roof_structure.json"
+    outlines = load_json(city_root / outline_name)
+    structures = load_json(city_root / structure_name)
+    return outlines, structures
 
 
 def city_key(city_root: Path) -> str:
@@ -459,25 +468,100 @@ def stretch_rgb(bands: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb, mode="RGB")
 
 
+def crop_has_rgb_data(bands: np.ndarray, bounds: tuple[int, int, int, int]) -> bool:
+    left, top, right, bottom = bounds
+    crop = bands[:, top:bottom, left:right]
+    if crop.size == 0:
+        return False
+    finite = np.isfinite(crop)
+    return bool(np.any(finite & (crop != 0)))
+
+
+def scale_geometry(geometry: ProjectedGeometry, scale: int) -> ProjectedGeometry:
+    if scale == 1:
+        return geometry
+
+    def scale_ring(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(x * scale, y * scale) for x, y in ring]
+
+    return ProjectedGeometry(
+        [scale_ring(ring) for ring in geometry.outline_rings],
+        [scale_ring(ring) for ring in geometry.hole_rings],
+        [(x * scale, y * scale) for x, y in geometry.nodes],
+        geometry.edges,
+    )
+
+
+def resize_for_display(image: Image.Image, geometry: ProjectedGeometry, scale: int) -> tuple[Image.Image, ProjectedGeometry]:
+    if scale <= 1:
+        return image, geometry
+    resampling = getattr(Image, "Resampling", Image).NEAREST
+    resized = image.resize((image.width * scale, image.height * scale), resampling)
+    return resized, scale_geometry(geometry, scale)
+
+
+def choose_random_s2_building(
+    city_root: Path,
+    relative: bool,
+    source_crs: str,
+    raster: Any,
+    bands: np.ndarray,
+    padding: int,
+    min_size: int,
+    overlay: str,
+    seed: int | None,
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    outlines, structures = load_buildings(city_root, relative=relative)
+    building_ids = sorted(set(outlines) & set(structures))
+    rng = random.Random(seed)
+    rng.shuffle(building_ids)
+    for building_id in building_ids:
+        geometry = project_s2_geometry(outlines[building_id], structures[building_id], source_crs, raster)
+        bbox = combined_bbox(geometry, overlay)
+        if bbox is None:
+            continue
+        try:
+            bounds = crop_bounds(bbox, raster.width, raster.height, padding, min_size)
+        except SystemExit:
+            continue
+        if crop_has_rgb_data(bands, bounds):
+            return building_id, outlines[building_id], structures[building_id]
+    raise SystemExit("No random building with projected geometry inside non-empty Sentinel-2 RGB data was found")
+
+
 def render_s2(args: argparse.Namespace) -> Path:
     city_root = resolve_city(args.root.resolve(), args.city)
     settings = load_json(city_root / "settings.json")
     source_crs = normalize_crs_name(settings.get("AP_coordinate_system"))
     if not source_crs:
         raise SystemExit(f"Missing AP_coordinate_system in {city_root / 'settings.json'}")
-    outline, structure = load_building(city_root, args.building_id, relative=args.relative)
     s2_path = resolve_s2_path(city_root, args.image)
     with rasterio.open(s2_path) as raster:
         if raster.crs is None:
             raise SystemExit(f"Sentinel-2 raster has no CRS: {s2_path}")
-        geometry = project_s2_geometry(outline, structure, source_crs, raster)
         if raster.count >= 3:
             bands = raster.read([3, 2, 1])
         else:
             band = raster.read(1)
             bands = np.stack([band, band, band])
+        building_id = args.building_id
+        if building_id == "random":
+            building_id, outline, structure = choose_random_s2_building(
+                city_root,
+                args.relative,
+                source_crs,
+                raster,
+                bands,
+                args.padding,
+                args.min_size,
+                args.overlay,
+                args.seed,
+            )
+        else:
+            outline, structure = load_building(city_root, building_id, relative=args.relative)
+        geometry = project_s2_geometry(outline, structure, source_crs, raster)
         image = stretch_rgb(bands)
-    output = args.output or default_output_path(city_root.name, args.building_id, "s2", s2_path.stem)
+    output = args.output or default_output_path(city_root.name, building_id, "s2", s2_path.stem)
     return render_overlay_image(
         image,
         geometry,
@@ -485,7 +569,8 @@ def render_s2(args: argparse.Namespace) -> Path:
         args.padding,
         args.min_size,
         args.overlay,
-        label=f"{city_root.name} {args.building_id} {s2_path.name}",
+        label=f"{city_root.name} {building_id} {s2_path.name}",
+        scale=args.scale,
     )
 
 
@@ -759,15 +844,17 @@ def render_overlay_image(
     min_size: int,
     overlay: str,
     label: str | None = None,
+    scale: int = 1,
 ) -> Path:
     bbox = combined_bbox(geometry, overlay)
     if bbox is None:
         raise SystemExit("No projected geometry available for the requested overlay")
     left, top, right, bottom = crop_bounds(bbox, image.width, image.height, padding, min_size)
     cropped = image.crop((left, top, right, bottom))
-    draw_geometry(cropped, translated_geometry(geometry, left, top), overlay, label)
+    display_image, display_geometry = resize_for_display(cropped, translated_geometry(geometry, left, top), scale)
+    draw_geometry(display_image, display_geometry, overlay, label)
     output.parent.mkdir(parents=True, exist_ok=True)
-    cropped.save(output)
+    display_image.save(output)
     print(output)
     return output
 
@@ -801,12 +888,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     s2 = subparsers.add_parser("s2", help="Overlay a building on a Sentinel-2 export using raster georeferencing.")
     s2.add_argument("city", help="City folder name, prefix, or path.")
-    s2.add_argument("building_id", help="Building id from roof_outline.json.")
+    s2.add_argument("building_id", help="Building id from roof_outline.json, or 'random'.")
     s2.add_argument("--image", default="first", help="S2 file name/stem/path, or 'first'.")
     s2.add_argument("--relative", action="store_true", help="Use relative-height roof files; XY projection is unchanged.")
     s2.add_argument("--overlay", choices=("outline", "structure", "both"), default="both")
-    s2.add_argument("--padding", type=int, default=24)
-    s2.add_argument("--min-size", type=int, default=160, help="Minimum output crop width/height in pixels.")
+    s2.add_argument("--padding", type=int, default=36)
+    s2.add_argument("--min-size", type=int, default=220, help="Minimum source crop width/height in raster pixels.")
+    s2.add_argument("--scale", type=int, default=4, help="Integer display scale applied after cropping.")
+    s2.add_argument("--seed", type=int, default=None, help="Random seed used when building_id is 'random'.")
     s2.add_argument("--output", type=Path)
     s2.set_defaults(func=render_s2)
 
