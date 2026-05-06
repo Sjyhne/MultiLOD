@@ -16,7 +16,6 @@ Each complete city folder is expected to contain:
 
 Optional city-level products include:
 
-- `image_matched_point_cloud/`
 - `relative_roof_outline.json`
 - `relative_roof_structure.json`
 - `relative_metadata.json`
@@ -60,8 +59,7 @@ Top-level structure:
 Coordinates are in the city acquisition CRS from `settings.json`.
 
 Absolute roof outline points commonly use `[x, y, ground_z, roof_z]`. Aerial
-and point-cloud projection use `roof_z` when present because the visible
-surface is the roof.
+projection uses `roof_z` when present because the visible surface is the roof.
 
 `polygons` may contain roof-plane polygons. For aerial inspection the projection
 tool uses the primary `exterior` ring by default because it is the building
@@ -88,8 +86,7 @@ zero-based node indices.
 `relative_roof_outline.json` and `relative_roof_structure.json` preserve the
 same building-id keyed structure but store roof heights relative to a derived
 ground reference. These files are useful for geometry learning tasks and
-Sentinel-2 XY overlays, but they are not used for aerial or point-cloud
-projection.
+Sentinel-2 XY overlays, but they are not used for aerial projection.
 
 ## `relative_metadata.json`
 
@@ -102,7 +99,6 @@ Point-cloud products are COPC LAZ files:
 
 - `dsm_<N>_surfaceclass/`: surface-class point-cloud tiles.
 - `dtm_ground_interpolated/`: ground/terrain tiles.
-- `image_matched_point_cloud/`: optional image-matched point-cloud tiles.
 
 The validator checks that surfaceclass and DTM tile identifiers match after
 normalizing expected suffixes.

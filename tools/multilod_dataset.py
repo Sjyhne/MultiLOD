@@ -29,7 +29,6 @@ class CitySummary:
     settings_crs: str | None
     aoi_crs: str | None
     cog_tif: int
-    image_matched_copc_laz: int
     surfaceclass_dir: str | None
     surfaceclass_copc_laz: int
     dtm_ground_interpolated_copc_laz: int
@@ -148,7 +147,6 @@ def is_relative_to(path: Path, parent: Path) -> bool:
 def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySummary:
     surfaceclass_dir = find_first_dir(city_root, DSM_SURFACE_RE)
     dtm_dir = city_root / "dtm_ground_interpolated"
-    image_pc_dir = city_root / "image_matched_point_cloud"
     s2_exports_dir = city_root / "s2_exports" / "exports"
 
     issues = validate_city(city_root, check_tiles=False)
@@ -165,7 +163,6 @@ def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySumm
         settings_crs=city_settings_crs(city_root),
         aoi_crs=city_aoi_crs(city_root),
         cog_tif=count_files(city_root / "cog", (".tif", ".tiff")),
-        image_matched_copc_laz=count_files(image_pc_dir, (".copc.laz",)),
         surfaceclass_dir=surfaceclass_dir.name if surfaceclass_dir else None,
         surfaceclass_copc_laz=count_files(surfaceclass_dir, (".copc.laz",)) if surfaceclass_dir else 0,
         dtm_ground_interpolated_copc_laz=count_files(dtm_dir, (".copc.laz",)),
@@ -260,7 +257,6 @@ def command_list(args: argparse.Namespace) -> int:
         "city",
         "status",
         "cog_tif",
-        "image_matched_copc_laz",
         "surfaceclass_copc_laz",
         "dtm_ground_interpolated_copc_laz",
         "s2_exports_tif",

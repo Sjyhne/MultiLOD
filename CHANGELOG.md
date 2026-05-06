@@ -4,6 +4,8 @@
 
 - Removed classified DSM folders from the release root and updated validation
   to require surfaceclass DSM and DTM products only.
+- Removed image-matched point-cloud folders from the release root so all cities
+  expose the same point-cloud modalities.
 - Regenerated the release manifest after moving non-release products aside.
 
 ## 0.1.0 - 2026-05-05

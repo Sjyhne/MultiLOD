@@ -39,8 +39,7 @@ Each city folder contains:
 - `dtm_ground_interpolated/`: corresponding ground/DTM COPC LAZ tiles.
 - `s2_exports/`: optional Sentinel-2 time-series exports and previews.
 
-Several cities also include `image_matched_point_cloud/`, relative-height roof
-files, DTM source folders, or visualization outputs.
+Each city also includes relative-height roof files.
 
 ## Minimal Tooling
 
@@ -116,30 +115,21 @@ individual roof-structure edges are close to or below the raster pixel size:
 python tools/multilod_project.py s2 bergen 191158 --overlay outline --output /tmp/bergen_191158_s2_outline.png
 ```
 
-Create a top-down overlay on the image-matched point cloud when a city includes
-`image_matched_point_cloud/` COPC LAZ tiles:
-
-```bash
-python tools/multilod_project.py pointcloud bergen 191158 --output /tmp/bergen_191158_pointcloud.png
-```
-
 Useful options:
 
 - `--overlay outline`, `--overlay structure`, or `--overlay both`.
 - `--image <id-or-file>` to choose a specific aerial image id or Sentinel-2
   export file/stem.
 - `--relative` in `s2` mode to use the relative-height roof JSON files. Aerial
-  and point-cloud modes use absolute roof files.
+  mode uses absolute roof files.
 - `--pixel-size-mm` in `aerial` mode to override the city-specific fallback
   camera pixel size from `raw_to_map/config.py`.
-- `--resolution` and `--query-resolution` in `pointcloud` mode to control the
-  preview meters per pixel and COPC read density.
 
-The projection helper depends on Pillow, rasterio, numpy, and pyproj. Point-cloud
-mode also needs laspy with COPC support. The existing `inpho_path` values in
+The projection helper depends on Pillow, rasterio, numpy, and pyproj. The
+existing `inpho_path` values in
 `settings.json` are provenance paths and may point to source media that is no
 longer mounted; the helper only uses metadata present in the dataset folder.
-Aerial and point-cloud modes always use the absolute `roof_outline.json` and
+Aerial mode always uses the absolute `roof_outline.json` and
 `roof_structure.json`; relative-height files are only supported for Sentinel-2
 overlays.
 

@@ -32,9 +32,6 @@ Core modalities include:
 - Sentinel-2 time-series exports.
 - Relative-height roof outlines and roof structures.
 
-Image-matched point clouds are currently present for Bergen, Rana, Stavanger,
-and Tromso only.
-
 ## Intended Uses
 
 Reasonable research uses include:
@@ -68,7 +65,6 @@ southern cities and EPSG:25833 for Rana and Tromso.
 
 ## Known Limitations
 
-- Image-matched point clouds are not present for every city.
 - Original INPHO/source-media paths in `settings.json` are provenance paths and
   may not resolve on a different machine.
 - Sentinel-2 overlays are coarse relative to individual roofs because the

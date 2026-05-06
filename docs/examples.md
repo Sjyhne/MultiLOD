@@ -29,15 +29,6 @@ python tools/multilod_project.py s2 bergen 290787 --overlay outline --output /tm
 Sentinel-2 is coarse compared with individual roof details, so outline-only
 overlays are usually more readable than full structure overlays.
 
-## Image-Matched Point-Cloud Overlay
-
-```bash
-python tools/multilod_project.py pointcloud bergen 290787 --output /tmp/bergen_290787_pointcloud.png
-```
-
-This mode requires `image_matched_point_cloud/` for the selected city and `laspy`
-with COPC support.
-
 ## Release Manifest
 
 ```bash
@@ -49,4 +40,3 @@ For checksums:
 ```bash
 python tools/multilod_dataset.py manifest --hash --output MANIFEST.sha256.csv
 ```
-

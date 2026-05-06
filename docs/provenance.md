@@ -35,10 +35,9 @@ useful than absolute elevation.
 
 ## Point Clouds
 
-Surfaceclass and DTM products are stored as COPC LAZ tiles. Classified DSM
-products are kept outside the release root as non-release/source material. Some
-cities also include `image_matched_point_cloud/`; in the current folder this is
-available for Bergen, Rana, Stavanger, and Tromso.
+Surfaceclass and DTM products are stored as COPC LAZ tiles. Classified DSM and
+image-matched point-cloud products are kept outside the release root as
+non-release/source material.
 
 ## Sentinel-2
 
