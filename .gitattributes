@@ -1,0 +1,14 @@
+*.md text eol=lf
+*.py text eol=lf
+*.csv text eol=lf
+*.json text eol=lf
+*.cff text eol=lf
+
+*.copc.laz binary
+*.laz binary
+*.las binary
+*.tif binary
+*.tiff binary
+*.png binary
+*.jpg binary
+*.jpeg binary

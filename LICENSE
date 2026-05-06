@@ -1,0 +1,15 @@
+# License Status
+
+The redistribution license for this dataset package is pending final review.
+
+Do not publish or redistribute this dataset until the license terms for each
+source modality have been confirmed, including aerial imagery, point-cloud
+products, Sentinel-2 exports, derived roof geometry, and generated metadata.
+
+Recommended release action:
+
+1. Confirm source licenses and attribution requirements.
+2. Decide whether the derived dataset can be released under one license or needs
+   modality-specific terms.
+3. Replace this file with the final license text before public release.
+

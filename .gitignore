@@ -1,0 +1,37 @@
+# Python/editor noise
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+
+# Local assistant/tool state
+.claude/
+**/.claude/
+
+# Large dataset payload. Keep the Git repo for docs, metadata, manifests, and
+# tooling; host these binary artifacts in a dataset repository/object store.
+/bergen_tt14544/
+/kristiansand_fg14619/
+/rana_tt14443/
+/sandvika_fg14588/
+/stavanger_fg14579/
+/tromso_fg14601/
+/trondheim_tt14313/
+*.copc.laz
+*.laz
+*.las
+*.tif
+*.tiff
+*.png
+*.jpg
+*.jpeg
+
+# Intermediate/source folders that should not enter the code/tooling repo.
+**/dtm_ground_interpolated_sparse_backup/
+**/* (ferdig)/
+**/bakke_class2/
+
+# Expensive generated release artifacts.
+MANIFEST.sha256.csv

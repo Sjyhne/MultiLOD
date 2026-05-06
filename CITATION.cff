@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+title: "MultiLOD Dataset"
+message: "If you use this dataset, please cite the MultiLOD dataset release."
+type: dataset
+authors:
+  - name: "MultiLOD Dataset Contributors"
+version: "0.1.0"
+date-released: "2026-05-05"
+repository-code: "TBD"
+url: "TBD"
+doi: "TBD"
+abstract: >-
+  MultiLOD is a multimodal urban building dataset linking roof outlines, roof
+  structure graphs, aerial imagery, point-cloud products, terrain products, and
+  Sentinel-2 exports for selected Norwegian cities.
+
