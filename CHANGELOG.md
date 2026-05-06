@@ -8,6 +8,7 @@
   expose the same point-cloud modalities.
 - Enlarged Sentinel-2 visualization crops and added random covered-building
   selection for RGB sanity checks.
+- Set the dataset release license to CC BY 4.0.
 - Regenerated the release manifest after moving non-release products aside.
 
 ## 0.1.0 - 2026-05-05

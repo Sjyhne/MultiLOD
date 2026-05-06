@@ -1,15 +1,22 @@
-# License Status
+MultiLOD Dataset License
 
-The redistribution license for this dataset package is pending final review.
+The MultiLOD dataset release is licensed under the Creative Commons
+Attribution 4.0 International license (CC BY 4.0).
 
-Do not publish or redistribute this dataset until the license terms for each
-source modality have been confirmed, including aerial imagery, point-cloud
-products, Sentinel-2 exports, derived roof geometry, and generated metadata.
+SPDX-License-Identifier: CC-BY-4.0
 
-Recommended release action:
+License URL:
 
-1. Confirm source licenses and attribution requirements.
-2. Decide whether the derived dataset can be released under one license or needs
-   modality-specific terms.
-3. Replace this file with the final license text before public release.
+https://creativecommons.org/licenses/by/4.0/
 
+Under CC BY 4.0, users may share and adapt the dataset, including for
+commercial purposes, provided they give appropriate credit, link to the
+license, and indicate if changes were made.
+
+Recommended attribution:
+
+MultiLOD Dataset Contributors. MultiLOD Dataset, version 0.1.1.
+Licensed under CC BY 4.0.
+
+No warranties are given. Users are responsible for ensuring their intended use
+also complies with any laws or rights outside the copyright/data license.

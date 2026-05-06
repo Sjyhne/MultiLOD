@@ -69,7 +69,11 @@ southern cities and EPSG:25833 for Rana and Tromso.
   may not resolve on a different machine.
 - Sentinel-2 overlays are coarse relative to individual roofs because the
   exported bands are at satellite resolution.
-- Licensing must be reviewed per source before public redistribution.
+
+## License
+
+The dataset release is licensed under CC BY 4.0. Users should cite the dataset
+and indicate if they modify or redistribute derived versions.
 
 ## Validation
 

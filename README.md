@@ -9,8 +9,7 @@ Start here:
 - `docs/schema.md`: file contracts for city folders and JSON products.
 - `docs/provenance.md`: source and processing provenance notes.
 - `docs/examples.md`: reproducible inspection and projection commands.
-- `LICENSE`: current license status. Public redistribution is pending final
-  license review.
+- `LICENSE`: dataset license terms. The release is licensed under CC BY 4.0.
 - `CITATION.cff`: citation metadata placeholder for the dataset release.
 
 ## Layout

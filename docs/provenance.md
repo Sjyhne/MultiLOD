@@ -47,7 +47,6 @@ georeferencing rather than aerial camera metadata.
 
 ## Known Provenance Gaps
 
-- Final public license and attribution requirements are not yet resolved.
 - `inpho_path` values may not be portable.
 - Original source acquisition documentation should be linked or copied into a
   release package where allowed.

@@ -55,7 +55,7 @@ object storage, or a dataset platform that supports large versioned artifacts.
 
 Before upload:
 
-1. Resolve final license and attribution terms per modality.
+1. Verify source rights support the stated CC BY 4.0 release.
 2. Remove or re-home intermediate/source folders that are not part of the
    intended release.
 3. Replace external symlinks with internal relative symlinks, hardlinks, or

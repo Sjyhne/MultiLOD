@@ -1,10 +1,10 @@
 path,city,modality,suffix,size_bytes
-CHANGELOG.md,,project_metadata,.md,723
-CITATION.cff,,project_metadata,.cff,502
-DATASET_CARD.md,,project_metadata,.md,2893
-LICENSE,,project_metadata,,594
+CHANGELOG.md,,project_metadata,.md,882
+CITATION.cff,,project_metadata,.cff,522
+DATASET_CARD.md,,project_metadata,.md,2977
+LICENSE,,project_metadata,,699
 MANIFEST.md,,project_metadata,.md,579
-README.md,,project_metadata,.md,4743
+README.md,,project_metadata,.md,4973
 bergen_tt14544/bergen.json,bergen_tt14544,aoi,.json,815
 bergen_tt14544/cog/14544_14_032_00479.tif,bergen_tt14544,aerial_cog,.tif,692998739
 bergen_tt14544/cog/14544_14_033_00480.tif,bergen_tt14544,aerial_cog,.tif,693799267
@@ -422,9 +422,9 @@ bergen_tt14544/s2_exports/visualizations/rgb_previews_structures/S2_2022-09-03_S
 bergen_tt14544/s2_exports/visualizations/rgb_previews_structures/S2_2022-09-05_S2B_32VKN_20220905_0_L2A_B02_B03_B04_B08_preview.png,bergen_tt14544,sentinel_2,.png,1452388
 bergen_tt14544/s2_exports/visualizations/time_series_cloud_fraction.png,bergen_tt14544,sentinel_2,.png,91052
 bergen_tt14544/settings.json,bergen_tt14544,building_metadata,.json,324845
-docs/examples.md,,documentation,.md,836
-docs/provenance.md,,documentation,.md,2015
-docs/release.md,,documentation,.md,1913
+docs/examples.md,,documentation,.md,1027
+docs/provenance.md,,documentation,.md,1941
+docs/release.md,,documentation,.md,1914
 docs/schema.md,,documentation,.md,3249
 kristiansand_fg14619/cog/14619_04_032_20216.tif,kristiansand_fg14619,aerial_cog,.tif,1012090425
 kristiansand_fg14619/cog/14619_04_033_20215.tif,kristiansand_fg14619,aerial_cog,.tif,955714541
@@ -1337,7 +1337,7 @@ stavanger_fg14579/s2_exports/visualizations/time_series_cloud_fraction.png,stava
 stavanger_fg14579/settings.json,stavanger_fg14579,building_metadata,.json,1106656
 stavanger_fg14579/stavanger.json,stavanger_fg14579,aoi,.json,753
 tools/multilod_dataset.py,,tooling,.py,20514
-tools/multilod_project.py,,tooling,.py,33328
+tools/multilod_project.py,,tooling,.py,36809
 tromso_fg14601/cog/14601_11_029_20440.tif,tromso_fg14601,aerial_cog,.tif,944098631
 tromso_fg14601/cog/14601_11_030_20439.tif,tromso_fg14601,aerial_cog,.tif,954309203
 tromso_fg14601/cog/14601_11_031_20438.tif,tromso_fg14601,aerial_cog,.tif,986054410
