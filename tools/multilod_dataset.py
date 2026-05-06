@@ -260,7 +260,7 @@ def emit_rows(rows: list[dict[str, Any]], output_format: str, fields: list[str])
     if output_format == "json":
         print(json.dumps(rows, indent=2))
     elif output_format == "csv":
-        writer = csv.DictWriter(sys.stdout, fieldnames=fields)
+        writer = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     else:
@@ -524,7 +524,7 @@ def command_manifest(args: argparse.Namespace) -> int:
         rows = [row for row in rows if (root / row["path"]).resolve() != output_path]
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n")
             writer.writeheader()
             writer.writerows(rows)
         print(args.output)
