@@ -18,6 +18,8 @@ Do not track:
 - COPC/LAZ point clouds.
 - GeoTIFF imagery.
 - Roof geometry JSON products.
+- Classified DSM source folders, unless a later release contract makes them
+  required again.
 - Preview images and generated visualizations.
 - Local backups, source work folders, or assistant state.
 

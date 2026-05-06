@@ -27,7 +27,6 @@ Core modalities include:
 
 - Building roof outlines and roof-structure graphs.
 - Aerial Cloud Optimized GeoTIFF images and camera metadata.
-- Classified COPC LAZ point-cloud tiles.
 - Surface-class COPC LAZ point-cloud tiles.
 - DTM/ground COPC LAZ tiles.
 - Sentinel-2 time-series exports.
@@ -95,4 +94,3 @@ For checksummed releases:
 ```bash
 python tools/multilod_dataset.py manifest --hash --output MANIFEST.sha256.csv
 ```
-

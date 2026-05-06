@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 - 2026-05-06
+
+- Removed classified DSM folders from the release root and updated validation
+  to require surfaceclass DSM and DTM products only.
+- Regenerated the release manifest after moving non-release products aside.
+
 ## 0.1.0 - 2026-05-05
 
 - Added dataset inspection and validation tooling.
@@ -8,4 +14,3 @@
 - Normalized relative metadata paths to dataset-relative values.
 - Added dataset card, schema notes, provenance notes, citation placeholder,
   requirements, and license-status file.
-

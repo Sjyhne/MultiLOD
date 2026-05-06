@@ -30,8 +30,6 @@ class CitySummary:
     aoi_crs: str | None
     cog_tif: int
     image_matched_copc_laz: int
-    classified_dir: str | None
-    classified_copc_laz: int
     surfaceclass_dir: str | None
     surfaceclass_copc_laz: int
     dtm_ground_interpolated_copc_laz: int
@@ -148,7 +146,6 @@ def is_relative_to(path: Path, parent: Path) -> bool:
 
 
 def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySummary:
-    classified_dir = find_first_dir(city_root, DSM_CLASSIFIED_RE)
     surfaceclass_dir = find_first_dir(city_root, DSM_SURFACE_RE)
     dtm_dir = city_root / "dtm_ground_interpolated"
     image_pc_dir = city_root / "image_matched_point_cloud"
@@ -169,8 +166,6 @@ def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySumm
         aoi_crs=city_aoi_crs(city_root),
         cog_tif=count_files(city_root / "cog", (".tif", ".tiff")),
         image_matched_copc_laz=count_files(image_pc_dir, (".copc.laz",)),
-        classified_dir=classified_dir.name if classified_dir else None,
-        classified_copc_laz=count_files(classified_dir, (".copc.laz",)) if classified_dir else 0,
         surfaceclass_dir=surfaceclass_dir.name if surfaceclass_dir else None,
         surfaceclass_copc_laz=count_files(surfaceclass_dir, (".copc.laz",)) if surfaceclass_dir else 0,
         dtm_ground_interpolated_copc_laz=count_files(dtm_dir, (".copc.laz",)),
@@ -189,18 +184,15 @@ def validate_city(city_root: Path, check_tiles: bool = True) -> list[str]:
         if not (city_root / name).is_dir():
             issues.append(f"missing directory: {name}/")
 
-    classified_dir = find_first_dir(city_root, DSM_CLASSIFIED_RE)
     surfaceclass_dir = find_first_dir(city_root, DSM_SURFACE_RE)
     dtm_dir = city_root / "dtm_ground_interpolated"
 
-    if classified_dir is None:
-        issues.append("missing directory: dsm_<N>_classified/")
     if surfaceclass_dir is None:
         issues.append("missing directory: dsm_<N>_surfaceclass/")
     if not dtm_dir.is_dir():
         issues.append("missing directory: dtm_ground_interpolated/")
 
-    if not check_tiles or classified_dir is None or surfaceclass_dir is None or not dtm_dir.is_dir():
+    if not check_tiles or surfaceclass_dir is None or not dtm_dir.is_dir():
         return issues
 
     relative_metadata = city_root / "relative_metadata.json"
@@ -219,21 +211,14 @@ def validate_city(city_root: Path, check_tiles: bool = True) -> list[str]:
         if dtm_dir_value and dtm_dir_value != expected_dtm_dir:
             issues.append(f"relative_metadata dtm_dir mismatch: {dtm_dir_value}")
 
-    classified_tiles = laz_tile_ids(classified_dir)
     surface_tiles = laz_tile_ids(surfaceclass_dir)
     dtm_tiles = laz_tile_ids(dtm_dir, trailing_tags=("_ground",))
 
-    if classified_tiles != surface_tiles:
+    if surface_tiles != dtm_tiles:
         issues.append(
-            "tile mismatch: classified vs surfaceclass "
-            f"(classified_only={len(classified_tiles - surface_tiles)}, "
-            f"surfaceclass_only={len(surface_tiles - classified_tiles)})"
-        )
-    if classified_tiles != dtm_tiles:
-        issues.append(
-            "tile mismatch: classified vs dtm_ground_interpolated "
-            f"(classified_only={len(classified_tiles - dtm_tiles)}, "
-            f"dtm_only={len(dtm_tiles - classified_tiles)})"
+            "tile mismatch: surfaceclass vs dtm_ground_interpolated "
+            f"(surfaceclass_only={len(surface_tiles - dtm_tiles)}, "
+            f"dtm_only={len(dtm_tiles - surface_tiles)})"
         )
 
     outline_count = count_json_object_keys(city_root / "roof_outline.json")
@@ -276,7 +261,6 @@ def command_list(args: argparse.Namespace) -> int:
         "status",
         "cog_tif",
         "image_matched_copc_laz",
-        "classified_copc_laz",
         "surfaceclass_copc_laz",
         "dtm_ground_interpolated_copc_laz",
         "s2_exports_tif",

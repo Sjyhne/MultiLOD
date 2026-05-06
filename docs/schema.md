@@ -10,7 +10,6 @@ Each complete city folder is expected to contain:
 - `roof_outline.json`
 - `roof_structure.json`
 - `cog/`
-- `dsm_<N>_classified/`
 - `dsm_<N>_surfaceclass/`
 - `dtm_ground_interpolated/`
 - `s2_exports/`
@@ -101,17 +100,15 @@ inside this file should be dataset-relative, not machine-absolute.
 
 Point-cloud products are COPC LAZ files:
 
-- `dsm_<N>_classified/`: classified point-cloud tiles.
-- `dsm_<N>_surfaceclass/`: corresponding surface-class tiles.
+- `dsm_<N>_surfaceclass/`: surface-class point-cloud tiles.
 - `dtm_ground_interpolated/`: ground/terrain tiles.
 - `image_matched_point_cloud/`: optional image-matched point-cloud tiles.
 
-The validator checks that classified, surfaceclass, and DTM tile identifiers
-match after normalizing expected suffixes.
+The validator checks that surfaceclass and DTM tile identifiers match after
+normalizing expected suffixes.
 
 ## Sentinel-2 Products
 
 Sentinel-2 exports live under `s2_exports/exports/`. The projection tool reads
 the GeoTIFF CRS and affine transform directly, then transforms roof XY
 coordinates from the city acquisition CRS into the raster CRS before drawing.
-

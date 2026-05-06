@@ -35,8 +35,7 @@ Each city folder contains:
 - `roof_outline.json`: building roof outline polygons.
 - `roof_structure.json`: 3D roof graph geometry.
 - `cog/`: aerial Cloud Optimized GeoTIFFs.
-- `dsm_<N>_classified/`: classified COPC LAZ point-cloud tiles.
-- `dsm_<N>_surfaceclass/`: corresponding surface-class COPC LAZ tiles.
+- `dsm_<N>_surfaceclass/`: surface-class COPC LAZ point-cloud tiles.
 - `dtm_ground_interpolated/`: corresponding ground/DTM COPC LAZ tiles.
 - `s2_exports/`: optional Sentinel-2 time-series exports and previews.
 
@@ -150,12 +149,11 @@ A complete city folder should have:
 
 1. `settings.json`, `roof_outline.json`, and `roof_structure.json`.
 2. `cog/` with aerial `.tif` files.
-3. One `dsm_<N>_classified/` folder with `.copc.laz` tiles.
-4. One matching `dsm_<N>_surfaceclass/` folder.
-5. A matching `dtm_ground_interpolated/` folder.
-6. Matching building ids in `roof_outline.json` and `roof_structure.json`.
+3. One `dsm_<N>_surfaceclass/` folder with `.copc.laz` tiles.
+4. A matching `dtm_ground_interpolated/` folder.
+5. Matching building ids in `roof_outline.json` and `roof_structure.json`.
 
 The validator checks this structure and compares normalized COPC tile ids across
-classified, surfaceclass, and DTM products.
+surfaceclass and DTM products.
 
 See `docs/release.md` for the Git/data-hosting split and release checklist.

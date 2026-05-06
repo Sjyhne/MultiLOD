@@ -35,7 +35,8 @@ useful than absolute elevation.
 
 ## Point Clouds
 
-Classified, surfaceclass, and DTM products are stored as COPC LAZ tiles. Some
+Surfaceclass and DTM products are stored as COPC LAZ tiles. Classified DSM
+products are kept outside the release root as non-release/source material. Some
 cities also include `image_matched_point_cloud/`; in the current folder this is
 available for Bergen, Rana, Stavanger, and Tromso.
 
@@ -51,4 +52,3 @@ georeferencing rather than aerial camera metadata.
 - `inpho_path` values may not be portable.
 - Original source acquisition documentation should be linked or copied into a
   release package where allowed.
-
