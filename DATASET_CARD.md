@@ -4,12 +4,12 @@
 
 MultiLOD is a multimodal urban building dataset organized around city-specific
 acquisitions in Norway. Each city folder links building roof geometry with
-aerial imagery, point-cloud products, terrain products, Sentinel-2 exports, and
-derived relative-height roof representations.
+aerial imagery, point-cloud products, terrain products, and derived
+relative-height roof representations.
 
 The dataset is intended for research on roof geometry, multimodal geospatial
-alignment, building reconstruction, remote-sensing supervision, and
-cross-resolution building analysis.
+alignment, building reconstruction, aerial-image supervision, and
+point-cloud-supported building analysis.
 
 ## Dataset Contents
 
@@ -29,7 +29,6 @@ Core modalities include:
 - Aerial Cloud Optimized GeoTIFF images and camera metadata.
 - Surface-class COPC LAZ point-cloud tiles.
 - DTM/ground COPC LAZ tiles.
-- Sentinel-2 time-series exports.
 - Relative-height roof outlines and roof structures.
 
 ## Intended Uses
@@ -40,7 +39,7 @@ Reasonable research uses include:
 - Roof graph or roof primitive learning.
 - Building-level multimodal fusion between imagery, point clouds, and vector
   roof geometry.
-- Benchmarking geometry consistency across aerial, point-cloud, and satellite
+- Benchmarking geometry consistency across aerial, point-cloud, and vector roof
   products.
 - Developing quality-control tools for building reconstruction datasets.
 
@@ -54,7 +53,7 @@ not designed to identify individuals or infer private information.
 
 The dataset covers selected areas in seven Norwegian cities. Acquisition years
 and source product identifiers are stored in city-level metadata and filenames
-where available. Sentinel-2 exports span city-specific dates and tiles.
+where available.
 
 ## Coordinate Systems
 
@@ -67,8 +66,6 @@ southern cities and EPSG:25833 for Rana and Tromso.
 
 - Original INPHO/source-media paths in `settings.json` are provenance paths and
   may not resolve on a different machine.
-- Sentinel-2 overlays are coarse relative to individual roofs because the
-  exported bands are at satellite resolution.
 
 ## License
 

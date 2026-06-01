@@ -32,7 +32,6 @@ class CitySummary:
     surfaceclass_dir: str | None
     surfaceclass_copc_laz: int
     dtm_ground_interpolated_copc_laz: int
-    s2_exports_tif: int
     roof_outline_buildings: int | None = None
     roof_structure_buildings: int | None = None
 
@@ -147,7 +146,6 @@ def is_relative_to(path: Path, parent: Path) -> bool:
 def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySummary:
     surfaceclass_dir = find_first_dir(city_root, DSM_SURFACE_RE)
     dtm_dir = city_root / "dtm_ground_interpolated"
-    s2_exports_dir = city_root / "s2_exports" / "exports"
 
     issues = validate_city(city_root, check_tiles=False)
     outline_count = None
@@ -166,7 +164,6 @@ def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySumm
         surfaceclass_dir=surfaceclass_dir.name if surfaceclass_dir else None,
         surfaceclass_copc_laz=count_files(surfaceclass_dir, (".copc.laz",)) if surfaceclass_dir else 0,
         dtm_ground_interpolated_copc_laz=count_files(dtm_dir, (".copc.laz",)),
-        s2_exports_tif=count_files(s2_exports_dir, (".tif", ".tiff")),
         roof_outline_buildings=outline_count,
         roof_structure_buildings=structure_count,
     )
@@ -242,7 +239,7 @@ def emit_rows(rows: list[dict[str, Any]], output_format: str, fields: list[str])
     if output_format == "json":
         print(json.dumps(rows, indent=2))
     elif output_format == "csv":
-        writer = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n")
+        writer = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n", extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     else:
@@ -259,7 +256,6 @@ def command_list(args: argparse.Namespace) -> int:
         "cog_tif",
         "surfaceclass_copc_laz",
         "dtm_ground_interpolated_copc_laz",
-        "s2_exports_tif",
     ]
     if args.with_buildings:
         fields.extend(["roof_outline_buildings", "roof_structure_buildings"])
@@ -442,16 +438,12 @@ def manifest_modality(relative_path: Path) -> str:
         name = parts[1]
         if name == "cog":
             return "aerial_cog"
-        if name == "image_matched_point_cloud":
-            return "image_matched_point_cloud"
         if name.startswith("dsm_") and name.endswith("_classified"):
             return "classified_point_cloud"
         if name.startswith("dsm_") and name.endswith("_surfaceclass"):
             return "surfaceclass_point_cloud"
         if name == "dtm_ground_interpolated":
             return "dtm_ground_interpolated"
-        if name == "s2_exports":
-            return "sentinel_2"
         if name == "aerial_segmentation":
             return "aerial_segmentation"
         if name == "building_visualizations":

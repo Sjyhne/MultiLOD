@@ -12,7 +12,6 @@ Each complete city folder is expected to contain:
 - `cog/`
 - `dsm_<N>_surfaceclass/`
 - `dtm_ground_interpolated/`
-- `s2_exports/`
 
 Optional city-level products include:
 
@@ -85,8 +84,8 @@ zero-based node indices.
 
 `relative_roof_outline.json` and `relative_roof_structure.json` preserve the
 same building-id keyed structure but store roof heights relative to a derived
-ground reference. These files are useful for geometry learning tasks and
-Sentinel-2 XY overlays, but they are not used for aerial projection.
+ground reference. These files are useful for geometry learning tasks, but they
+are not used for aerial projection.
 
 ## `relative_metadata.json`
 
@@ -102,9 +101,3 @@ Point-cloud products are COPC LAZ files:
 
 The validator checks that surfaceclass and DTM tile identifiers match after
 normalizing expected suffixes.
-
-## Sentinel-2 Products
-
-Sentinel-2 exports live under `s2_exports/exports/`. The projection tool reads
-the GeoTIFF CRS and affine transform directly, then transforms roof XY
-coordinates from the city acquisition CRS into the raster CRS before drawing.

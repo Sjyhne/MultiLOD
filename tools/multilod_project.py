@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
-import random
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -16,13 +14,11 @@ from typing import Any, Iterable
 
 try:
     import numpy as np
-    import rasterio
     from PIL import Image, ImageDraw
-    from pyproj import Transformer
 except ImportError as exc:  # pragma: no cover - exercised by users without deps.
     raise SystemExit(
-        "Missing dependency for projection tooling. Install Pillow, rasterio, "
-        f"numpy, and pyproj. Original error: {exc}"
+        "Missing dependency for projection tooling. Install Pillow and numpy. "
+        f"Original error: {exc}"
     ) from exc
 
 Image.MAX_IMAGE_PIXELS = None
@@ -115,16 +111,6 @@ def resolve_city(root: Path, city: str) -> Path:
     raise SystemExit("City name is ambiguous: " + ", ".join(item.name for item in matches))
 
 
-def normalize_crs_name(value: str | None) -> str | None:
-    if not value:
-        return None
-    if "EPSG::" in value:
-        return "EPSG:" + value.rsplit("::", 1)[1]
-    if value.upper().startswith("EPSG:"):
-        return value.upper()
-    return value
-
-
 def load_building(city_root: Path, building_id: str, relative: bool) -> tuple[dict[str, Any], dict[str, Any]]:
     outline_name = "relative_roof_outline.json" if relative else "roof_outline.json"
     structure_name = "relative_roof_structure.json" if relative else "roof_structure.json"
@@ -135,14 +121,6 @@ def load_building(city_root: Path, building_id: str, relative: bool) -> tuple[di
     if building_id not in structures:
         raise SystemExit(f"Building {building_id} not found in {city_root / structure_name}")
     return outlines[building_id], structures[building_id]
-
-
-def load_buildings(city_root: Path, relative: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    outline_name = "relative_roof_outline.json" if relative else "roof_outline.json"
-    structure_name = "relative_roof_structure.json" if relative else "roof_structure.json"
-    outlines = load_json(city_root / outline_name)
-    structures = load_json(city_root / structure_name)
-    return outlines, structures
 
 
 def city_key(city_root: Path) -> str:
@@ -174,23 +152,6 @@ def as_xyz(point: list[float], fallback_z: float = 0.0) -> tuple[float, float, f
     # the roof surface, so use roof_z when present.
     z = point[3] if len(point) >= 4 else point[2] if len(point) >= 3 else fallback_z
     return float(point[0]), float(point[1]), float(z)
-
-
-def outline_rings(outline: dict[str, Any]) -> tuple[list[list[list[float]]], list[list[list[float]]]]:
-    rings: list[list[list[float]]] = []
-    holes: list[list[list[float]]] = []
-    polygons = outline.get("polygons")
-    if isinstance(polygons, list) and polygons:
-        for polygon in polygons:
-            if polygon.get("exterior"):
-                rings.append(polygon["exterior"])
-            for hole in polygon.get("holes") or []:
-                holes.append(hole)
-    elif outline.get("exterior"):
-        rings.append(outline["exterior"])
-        for hole in outline.get("holes") or []:
-            holes.append(hole)
-    return rings, holes
 
 
 def primary_outline_rings(outline: dict[str, Any]) -> tuple[list[list[list[float]]], list[list[list[float]]]]:
@@ -375,205 +336,6 @@ def project_aerial(args: argparse.Namespace) -> Path:
     )
 
 
-def selected_s2_paths(city_root: Path) -> list[Path]:
-    selected_csv = city_root / "s2_exports" / "selected_items.csv"
-    export_dir = city_root / "s2_exports" / "exports"
-    if selected_csv.is_file():
-        paths: list[Path] = []
-        with selected_csv.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            for row in reader:
-                name = row.get("filename") or row.get("file") or row.get("name") or row.get("id")
-                if name:
-                    candidate = export_dir / Path(name).name
-                    if candidate.is_file():
-                        paths.append(candidate)
-        if paths:
-            return paths
-    return sorted(export_dir.glob("*.tif"))
-
-
-def resolve_s2_path(city_root: Path, image: str) -> Path:
-    paths = selected_s2_paths(city_root)
-    if not paths:
-        raise SystemExit(f"No Sentinel-2 exports found in {city_root / 's2_exports' / 'exports'}")
-    if image in {"first", "best"}:
-        return paths[0]
-    candidate = Path(image)
-    if candidate.is_file():
-        return candidate.resolve()
-    for path in paths:
-        if image == path.name or image == path.stem:
-            return path
-    raise SystemExit(f"Sentinel-2 image not found: {image}")
-
-
-def transform_xy_points(
-    points: Iterable[tuple[float, float]],
-    source_crs: str,
-    target_crs: Any,
-) -> list[tuple[float, float]]:
-    target = normalize_crs_name(str(target_crs))
-    source = normalize_crs_name(source_crs)
-    if source == target:
-        return list(points)
-    transformer = Transformer.from_crs(source, target, always_xy=True)
-    return [transformer.transform(x, y) for x, y in points]
-
-
-def raster_project_xy(points: Iterable[tuple[float, float]], transform: Any) -> list[tuple[float, float]]:
-    inverse = ~transform
-    return [inverse * point for point in points]
-
-
-def project_s2_geometry(
-    outline: dict[str, Any],
-    structure: dict[str, Any],
-    source_crs: str,
-    raster: Any,
-) -> ProjectedGeometry:
-    outline_raw, hole_raw = outline_rings(outline)
-    outline_projected: list[list[tuple[float, float]]] = []
-    hole_projected: list[list[tuple[float, float]]] = []
-    for ring in outline_raw:
-        xy = [(float(point[0]), float(point[1])) for point in ring]
-        projected_xy = transform_xy_points(xy, source_crs, raster.crs)
-        outline_projected.append(raster_project_xy(projected_xy, raster.transform))
-    for ring in hole_raw:
-        xy = [(float(point[0]), float(point[1])) for point in ring]
-        projected_xy = transform_xy_points(xy, source_crs, raster.crs)
-        hole_projected.append(raster_project_xy(projected_xy, raster.transform))
-
-    node_xy = [(float(node[0]), float(node[1])) for node in structure.get("nodes") or []]
-    node_projected = raster_project_xy(transform_xy_points(node_xy, source_crs, raster.crs), raster.transform)
-    edges: list[tuple[int, int]] = []
-    for edge in structure.get("edges") or []:
-        if len(edge) >= 2:
-            edges.append((int(edge[0]), int(edge[1])))
-    return ProjectedGeometry(outline_projected, hole_projected, node_projected, edges)
-
-
-def stretch_rgb(bands: np.ndarray) -> Image.Image:
-    rgb = np.zeros((bands.shape[1], bands.shape[2], 3), dtype=np.uint8)
-    for index in range(3):
-        band = bands[index].astype("float32")
-        finite = band[np.isfinite(band)]
-        if finite.size == 0:
-            continue
-        low, high = np.nanpercentile(finite, [2, 98])
-        if high <= low:
-            high = low + 1.0
-        scaled = np.clip((band - low) / (high - low), 0, 1)
-        rgb[:, :, index] = np.nan_to_num(scaled * 255.0).astype(np.uint8)
-    return Image.fromarray(rgb, mode="RGB")
-
-
-def crop_has_rgb_data(bands: np.ndarray, bounds: tuple[int, int, int, int]) -> bool:
-    left, top, right, bottom = bounds
-    crop = bands[:, top:bottom, left:right]
-    if crop.size == 0:
-        return False
-    finite = np.isfinite(crop)
-    return bool(np.any(finite & (crop != 0)))
-
-
-def scale_geometry(geometry: ProjectedGeometry, scale: int) -> ProjectedGeometry:
-    if scale == 1:
-        return geometry
-
-    def scale_ring(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
-        return [(x * scale, y * scale) for x, y in ring]
-
-    return ProjectedGeometry(
-        [scale_ring(ring) for ring in geometry.outline_rings],
-        [scale_ring(ring) for ring in geometry.hole_rings],
-        [(x * scale, y * scale) for x, y in geometry.nodes],
-        geometry.edges,
-    )
-
-
-def resize_for_display(image: Image.Image, geometry: ProjectedGeometry, scale: int) -> tuple[Image.Image, ProjectedGeometry]:
-    if scale <= 1:
-        return image, geometry
-    resampling = getattr(Image, "Resampling", Image).NEAREST
-    resized = image.resize((image.width * scale, image.height * scale), resampling)
-    return resized, scale_geometry(geometry, scale)
-
-
-def choose_random_s2_building(
-    city_root: Path,
-    relative: bool,
-    source_crs: str,
-    raster: Any,
-    bands: np.ndarray,
-    padding: int,
-    min_size: int,
-    overlay: str,
-    seed: int | None,
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    outlines, structures = load_buildings(city_root, relative=relative)
-    building_ids = sorted(set(outlines) & set(structures))
-    rng = random.Random(seed)
-    rng.shuffle(building_ids)
-    for building_id in building_ids:
-        geometry = project_s2_geometry(outlines[building_id], structures[building_id], source_crs, raster)
-        bbox = combined_bbox(geometry, overlay)
-        if bbox is None:
-            continue
-        try:
-            bounds = crop_bounds(bbox, raster.width, raster.height, padding, min_size)
-        except SystemExit:
-            continue
-        if crop_has_rgb_data(bands, bounds):
-            return building_id, outlines[building_id], structures[building_id]
-    raise SystemExit("No random building with projected geometry inside non-empty Sentinel-2 RGB data was found")
-
-
-def render_s2(args: argparse.Namespace) -> Path:
-    city_root = resolve_city(args.root.resolve(), args.city)
-    settings = load_json(city_root / "settings.json")
-    source_crs = normalize_crs_name(settings.get("AP_coordinate_system"))
-    if not source_crs:
-        raise SystemExit(f"Missing AP_coordinate_system in {city_root / 'settings.json'}")
-    s2_path = resolve_s2_path(city_root, args.image)
-    with rasterio.open(s2_path) as raster:
-        if raster.crs is None:
-            raise SystemExit(f"Sentinel-2 raster has no CRS: {s2_path}")
-        if raster.count >= 3:
-            bands = raster.read([3, 2, 1])
-        else:
-            band = raster.read(1)
-            bands = np.stack([band, band, band])
-        building_id = args.building_id
-        if building_id == "random":
-            building_id, outline, structure = choose_random_s2_building(
-                city_root,
-                args.relative,
-                source_crs,
-                raster,
-                bands,
-                args.padding,
-                args.min_size,
-                args.overlay,
-                args.seed,
-            )
-        else:
-            outline, structure = load_building(city_root, building_id, relative=args.relative)
-        geometry = project_s2_geometry(outline, structure, source_crs, raster)
-        image = stretch_rgb(bands)
-    output = args.output or default_output_path(city_root.name, building_id, "s2", s2_path.stem)
-    return render_overlay_image(
-        image,
-        geometry,
-        output,
-        args.padding,
-        args.min_size,
-        args.overlay,
-        label=f"{city_root.name} {building_id} {s2_path.name}",
-        scale=args.scale,
-    )
-
-
 def xy_bbox_for_building(outline: dict[str, Any], structure: dict[str, Any]) -> tuple[float, float, float, float]:
     xs: list[float] = []
     ys: list[float] = []
@@ -594,8 +356,22 @@ def padded_bbox(bbox: tuple[float, float, float, float], padding: float) -> tupl
     return bbox[0] - padding, bbox[1] - padding, bbox[2] + padding, bbox[3] + padding
 
 
-def pointcloud_paths(city_root: Path) -> list[Path]:
-    return sorted((city_root / "image_matched_point_cloud").glob("*.copc.laz"))
+def pointcloud_folder(city_root: Path, product: str) -> Path:
+    if product == "surfaceclass":
+        matches = sorted(city_root.glob("dsm_*_surfaceclass"))
+        if matches:
+            return matches[0]
+        raise SystemExit(f"No dsm_<N>_surfaceclass folder found in {city_root}")
+    if product == "dtm":
+        folder = city_root / "dtm_ground_interpolated"
+        if folder.is_dir():
+            return folder
+        raise SystemExit(f"No dtm_ground_interpolated folder found in {city_root}")
+    raise SystemExit(f"Unsupported point-cloud product: {product}")
+
+
+def pointcloud_paths(city_root: Path, product: str) -> list[Path]:
+    return sorted(pointcloud_folder(city_root, product).glob("*.copc.laz"))
 
 
 def header_xy_bbox(path: Path) -> tuple[float, float, float, float]:
@@ -610,13 +386,14 @@ def bbox_intersects(left: tuple[float, float, float, float], right: tuple[float,
     return not (left[2] < right[0] or left[0] > right[2] or left[3] < right[1] or left[1] > right[3])
 
 
-def intersecting_pointcloud_paths(city_root: Path, bbox: tuple[float, float, float, float]) -> list[Path]:
-    paths = pointcloud_paths(city_root)
+def intersecting_pointcloud_paths(city_root: Path, bbox: tuple[float, float, float, float], product: str) -> list[Path]:
+    folder = pointcloud_folder(city_root, product)
+    paths = sorted(folder.glob("*.copc.laz"))
     if not paths:
-        raise SystemExit(f"No COPC LAZ files found in {city_root / 'image_matched_point_cloud'}")
+        raise SystemExit(f"No COPC LAZ files found in {folder}")
     matches = [path for path in paths if bbox_intersects(header_xy_bbox(path), bbox)]
     if not matches:
-        raise SystemExit("No image-matched point-cloud tile intersects the building crop")
+        raise SystemExit(f"No {product} point-cloud tile intersects the building crop")
     return matches
 
 
@@ -722,12 +499,12 @@ def render_pointcloud(args: argparse.Namespace) -> Path:
         raise SystemExit("Point-cloud projection uses absolute roof files; omit --relative.")
     outline, structure = load_building(city_root, args.building_id, relative=False)
     bbox = padded_bbox(xy_bbox_for_building(outline, structure), args.padding_m)
-    paths = intersecting_pointcloud_paths(city_root, bbox)
+    paths = intersecting_pointcloud_paths(city_root, bbox, args.product)
     x, y, z, color = read_pointcloud_crop(paths, bbox, args.query_resolution)
     image = render_pointcloud_image(x, y, z, color, bbox, args.resolution)
     geometry = pointcloud_geometry(outline, structure, bbox, args.resolution)
-    output = args.output or default_output_path(city_root.name, args.building_id, "pointcloud", "image_matched")
-    draw_geometry(image, geometry, args.overlay, f"{city_root.name} {args.building_id} pointcloud")
+    output = args.output or default_output_path(city_root.name, args.building_id, "pointcloud", args.product)
+    draw_geometry(image, geometry, args.overlay, f"{city_root.name} {args.building_id} {args.product}")
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output)
     print(output)
@@ -836,29 +613,6 @@ def render_overlay(
     return output
 
 
-def render_overlay_image(
-    image: Image.Image,
-    geometry: ProjectedGeometry,
-    output: Path,
-    padding: int,
-    min_size: int,
-    overlay: str,
-    label: str | None = None,
-    scale: int = 1,
-) -> Path:
-    bbox = combined_bbox(geometry, overlay)
-    if bbox is None:
-        raise SystemExit("No projected geometry available for the requested overlay")
-    left, top, right, bottom = crop_bounds(bbox, image.width, image.height, padding, min_size)
-    cropped = image.crop((left, top, right, bottom))
-    display_image, display_geometry = resize_for_display(cropped, translated_geometry(geometry, left, top), scale)
-    draw_geometry(display_image, display_geometry, overlay, label)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    display_image.save(output)
-    print(output)
-    return output
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Project MultiLOD building outlines/structures onto imagery.")
     parser.add_argument(
@@ -886,27 +640,20 @@ def build_parser() -> argparse.ArgumentParser:
     aerial.add_argument("--relative", action="store_true", help="Not supported for aerial projection.")
     aerial.set_defaults(func=project_aerial)
 
-    s2 = subparsers.add_parser("s2", help="Overlay a building on a Sentinel-2 export using raster georeferencing.")
-    s2.add_argument("city", help="City folder name, prefix, or path.")
-    s2.add_argument("building_id", help="Building id from roof_outline.json, or 'random'.")
-    s2.add_argument("--image", default="first", help="S2 file name/stem/path, or 'first'.")
-    s2.add_argument("--relative", action="store_true", help="Use relative-height roof files; XY projection is unchanged.")
-    s2.add_argument("--overlay", choices=("outline", "structure", "both"), default="both")
-    s2.add_argument("--padding", type=int, default=36)
-    s2.add_argument("--min-size", type=int, default=220, help="Minimum source crop width/height in raster pixels.")
-    s2.add_argument("--scale", type=int, default=4, help="Integer display scale applied after cropping.")
-    s2.add_argument("--seed", type=int, default=None, help="Random seed used when building_id is 'random'.")
-    s2.add_argument("--output", type=Path)
-    s2.set_defaults(func=render_s2)
-
     pointcloud = subparsers.add_parser(
         "pointcloud",
         aliases=("pc",),
-        help="Overlay a building on a top-down crop of image_matched_point_cloud COPC LAZ.",
+        help="Overlay a building on a top-down crop of a released COPC LAZ product.",
     )
     pointcloud.add_argument("city", help="City folder name, prefix, or path.")
     pointcloud.add_argument("building_id", help="Building id from roof_outline.json.")
     pointcloud.add_argument("--overlay", choices=("outline", "structure", "both"), default="both")
+    pointcloud.add_argument(
+        "--product",
+        choices=("surfaceclass", "dtm"),
+        default="surfaceclass",
+        help="Released point-cloud product to render.",
+    )
     pointcloud.add_argument("--padding-m", type=float, default=20.0, help="Crop padding in source CRS meters.")
     pointcloud.add_argument("--resolution", type=float, default=0.25, help="Output meters per pixel.")
     pointcloud.add_argument(

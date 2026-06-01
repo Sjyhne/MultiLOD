@@ -39,12 +39,6 @@ Surfaceclass and DTM products are stored as COPC LAZ tiles. Classified DSM and
 image-matched point-cloud products are kept outside the release root as
 non-release/source material.
 
-## Sentinel-2
-
-Sentinel-2 exports are GeoTIFFs under `s2_exports/exports/`, with selected item
-metadata where available. The projection tool relies on raster CRS and affine
-georeferencing rather than aerial camera metadata.
-
 ## Known Provenance Gaps
 
 - `inpho_path` values may not be portable.

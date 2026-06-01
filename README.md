@@ -36,7 +36,6 @@ Each city folder contains:
 - `cog/`: aerial Cloud Optimized GeoTIFFs.
 - `dsm_<N>_surfaceclass/`: surface-class COPC LAZ point-cloud tiles.
 - `dtm_ground_interpolated/`: corresponding ground/DTM COPC LAZ tiles.
-- `s2_exports/`: optional Sentinel-2 time-series exports and previews.
 
 Each city also includes relative-height roof files.
 
@@ -101,43 +100,19 @@ Create a cropped overlay of one building on the best matching aerial image:
 python tools/multilod_project.py aerial bergen 191158 --output /tmp/bergen_191158_aerial.png
 ```
 
-Create a cropped overlay on the first selected Sentinel-2 export:
-
-```bash
-python tools/multilod_project.py s2 bergen 191158 --output /tmp/bergen_191158_s2.png
-```
-
-Pick a random building that falls inside non-empty Sentinel-2 RGB data:
-
-```bash
-python tools/multilod_project.py s2 bergen random --seed 7 --output /tmp/bergen_random_s2.png
-```
-
-For Sentinel-2, outline-only overlays are often easier to inspect because
-individual roof-structure edges are close to or below the raster pixel size:
-
-```bash
-python tools/multilod_project.py s2 bergen 191158 --overlay outline --output /tmp/bergen_191158_s2_outline.png
-```
-
 Useful options:
 
 - `--overlay outline`, `--overlay structure`, or `--overlay both`.
-- `--image <id-or-file>` to choose a specific aerial image id or Sentinel-2
-  export file/stem.
-- `--relative` in `s2` mode to use the relative-height roof JSON files. Aerial
-  mode uses absolute roof files.
-- `--scale` in `s2` mode to enlarge the final crop for inspection.
+- `--image <id-or-file>` to choose a specific aerial image id.
 - `--pixel-size-mm` in `aerial` mode to override the city-specific fallback
   camera pixel size from `raw_to_map/config.py`.
 
-The projection helper depends on Pillow, rasterio, numpy, and pyproj. The
-existing `inpho_path` values in
+The projection helper depends on Pillow and numpy for aerial overlays. Point
+cloud overlays additionally require laspy with COPC support. The existing
+`inpho_path` values in
 `settings.json` are provenance paths and may point to source media that is no
 longer mounted; the helper only uses metadata present in the dataset folder.
-Aerial mode always uses the absolute `roof_outline.json` and
-`roof_structure.json`; relative-height files are only supported for Sentinel-2
-overlays.
+Aerial mode uses the absolute `roof_outline.json` and `roof_structure.json`.
 
 ## Expected City Folder Contract
 
