@@ -29,6 +29,16 @@ OUTLINE_COLOR = (255, 220, 0)
 HOLE_COLOR = (0, 220, 255)
 STRUCTURE_COLOR = (255, 70, 70)
 NODE_COLOR = (255, 255, 255)
+LOD0_FILL = (0, 180, 255, 72)
+LOD1_FILL = (255, 170, 0, 86)
+LOD2_PLANE_COLORS = (
+    (42, 157, 143, 70),
+    (233, 196, 106, 76),
+    (244, 162, 97, 76),
+    (231, 111, 81, 72),
+    (138, 177, 125, 72),
+    (69, 123, 157, 70),
+)
 CITY_CAMERA_FALLBACKS = {
     "bergen": {
         "pixel_size_mm": 0.004,
@@ -304,26 +314,15 @@ def choose_best_aerial_image(
 
 
 def project_aerial(args: argparse.Namespace) -> Path:
-    city_root = resolve_city(args.root.resolve(), args.city)
     if args.relative:
         raise SystemExit("Aerial projection needs absolute roof z values; omit --relative for aerial mode.")
-    settings = load_json(city_root / "settings.json")
-    pixel_size_mm = aerial_pixel_size_mm(city_root, settings, args.pixel_size_mm)
-    ppa_x_mm, ppa_y_mm = principal_point_offsets_mm(city_root, settings)
-    outline, structure = load_building(city_root, args.building_id, relative=False)
-    image_id = (
-        choose_best_aerial_image(city_root, settings, outline, pixel_size_mm, ppa_x_mm, ppa_y_mm)
-        if args.image == "best"
-        else args.image
+    city_root = resolve_city(args.root.resolve(), args.city)
+    image_path, image_id, _outline, _structure, geometry, _plane_rings = aerial_projection(
+        city_root,
+        args.building_id,
+        args.image,
+        args.pixel_size_mm,
     )
-    if image_id not in settings:
-        raise SystemExit(f"Image id {image_id} not found in {city_root / 'settings.json'}")
-    image_path = find_aerial_image_path(city_root, image_id)
-    outline_raw, hole_raw = primary_outline_rings(outline)
-    outline_projected = project_rings_aerial(outline_raw, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
-    hole_projected = project_rings_aerial(hole_raw, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
-    nodes, edges = project_structure_aerial(structure, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
-    geometry = ProjectedGeometry(outline_projected, hole_projected, nodes, edges)
     output = args.output or default_output_path(city_root.name, args.building_id, "aerial", image_id)
     return render_overlay(
         image_path,
@@ -334,6 +333,42 @@ def project_aerial(args: argparse.Namespace) -> Path:
         args.overlay,
         label=f"{city_root.name} {args.building_id} {image_id}",
     )
+
+
+def roof_plane_rings(outline: dict[str, Any]) -> list[list[list[float]]]:
+    rings: list[list[list[float]]] = []
+    for polygon in outline.get("polygons") or []:
+        exterior = polygon.get("exterior")
+        if exterior:
+            rings.append(exterior)
+    return rings
+
+
+def aerial_projection(
+    city_root: Path,
+    building_id: str,
+    image: str,
+    pixel_size_override: float | None,
+) -> tuple[Path, str, dict[str, Any], dict[str, Any], ProjectedGeometry, list[list[tuple[float, float]]]]:
+    settings = load_json(city_root / "settings.json")
+    pixel_size_mm = aerial_pixel_size_mm(city_root, settings, pixel_size_override)
+    ppa_x_mm, ppa_y_mm = principal_point_offsets_mm(city_root, settings)
+    outline, structure = load_building(city_root, building_id, relative=False)
+    image_id = (
+        choose_best_aerial_image(city_root, settings, outline, pixel_size_mm, ppa_x_mm, ppa_y_mm)
+        if image == "best"
+        else image
+    )
+    if image_id not in settings:
+        raise SystemExit(f"Image id {image_id} not found in {city_root / 'settings.json'}")
+    image_path = find_aerial_image_path(city_root, image_id)
+    outline_raw, hole_raw = primary_outline_rings(outline)
+    outline_projected = project_rings_aerial(outline_raw, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
+    hole_projected = project_rings_aerial(hole_raw, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
+    nodes, edges = project_structure_aerial(structure, settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
+    geometry = ProjectedGeometry(outline_projected, hole_projected, nodes, edges)
+    plane_projected = project_rings_aerial(roof_plane_rings(outline), settings[image_id], settings, pixel_size_mm, ppa_x_mm, ppa_y_mm)
+    return image_path, image_id, outline, structure, geometry, plane_projected
 
 
 def xy_bbox_for_building(outline: dict[str, Any], structure: dict[str, Any]) -> tuple[float, float, float, float]:
@@ -493,6 +528,129 @@ def render_pointcloud_image(
     return Image.fromarray(image, mode="RGB")
 
 
+def rasterize_height_grid(
+    x: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    resolution: float,
+    reducer: str,
+) -> np.ndarray:
+    min_x, min_y, max_x, max_y = bbox
+    width = max(1, int(math.ceil((max_x - min_x) / resolution)) + 1)
+    height = max(1, int(math.ceil((max_y - min_y) / resolution)) + 1)
+    col = ((x - min_x) / resolution).astype(np.int64)
+    row = ((max_y - y) / resolution).astype(np.int64)
+    valid = (col >= 0) & (col < width) & (row >= 0) & (row < height) & np.isfinite(z)
+    col = col[valid]
+    row = row[valid]
+    z = z[valid]
+    if z.size == 0:
+        return np.full((height, width), np.nan, dtype=np.float32)
+    if reducer == "min":
+        grid = np.full((height, width), np.inf, dtype=np.float32)
+        np.minimum.at(grid, (row, col), z)
+        grid[np.isinf(grid)] = np.nan
+    elif reducer == "mean":
+        grid = np.full((height, width), np.nan, dtype=np.float32)
+        sums = np.zeros((height, width), dtype=np.float64)
+        counts = np.zeros((height, width), dtype=np.int32)
+        np.add.at(sums, (row, col), z)
+        np.add.at(counts, (row, col), 1)
+        mask = counts > 0
+        grid[mask] = (sums[mask] / counts[mask]).astype(np.float32)
+    else:
+        grid = np.full((height, width), -np.inf, dtype=np.float32)
+        np.maximum.at(grid, (row, col), z)
+        grid[np.isneginf(grid)] = np.nan
+    return grid
+
+
+def color_ramp(values: np.ndarray) -> np.ndarray:
+    stops = np.array(
+        [
+            [36, 74, 132],
+            [42, 157, 143],
+            [233, 196, 106],
+            [231, 111, 81],
+        ],
+        dtype=np.float32,
+    )
+    scaled = np.clip(values, 0.0, 1.0) * (len(stops) - 1)
+    low = np.floor(scaled).astype(np.int32)
+    high = np.clip(low + 1, 0, len(stops) - 1)
+    alpha = (scaled - low)[..., None]
+    return (stops[low] * (1.0 - alpha) + stops[high] * alpha).astype(np.uint8)
+
+
+def height_grid_to_image(grid: np.ndarray, label: str, unit: str = "m") -> Image.Image:
+    finite = grid[np.isfinite(grid)]
+    image = np.full((*grid.shape, 3), 22, dtype=np.uint8)
+    if finite.size:
+        low, high = np.nanpercentile(finite, [2, 98])
+        if high <= low:
+            high = low + 1.0
+        scaled = (grid - low) / (high - low)
+        mask = np.isfinite(grid)
+        image[mask] = color_ramp(scaled[mask])
+        subtitle = f"{low:.2f}-{high:.2f} {unit}"
+    else:
+        subtitle = "no points"
+    out = Image.fromarray(image, mode="RGB").convert("RGBA")
+    draw_lod_label(out, label, subtitle)
+    return out
+
+
+def read_elevation_grid(
+    city_root: Path,
+    bbox: tuple[float, float, float, float],
+    product: str,
+    resolution: float,
+    query_resolution: float,
+    reducer: str,
+) -> np.ndarray:
+    paths = intersecting_pointcloud_paths(city_root, bbox, product)
+    x, y, z, _color = read_pointcloud_crop(paths, bbox, query_resolution)
+    return rasterize_height_grid(x, y, z, bbox, resolution, reducer)
+
+
+def resize_panel(image: Image.Image, max_panel_size: int) -> Image.Image:
+    if max_panel_size <= 0:
+        return image
+    largest = max(image.size)
+    if largest <= max_panel_size:
+        return image
+    scale = max_panel_size / largest
+    new_size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    resampling = getattr(Image, "Resampling", Image).LANCZOS
+    return image.resize(new_size, resampling)
+
+
+def render_elevation_panels(
+    city_root: Path,
+    outline: dict[str, Any],
+    structure: dict[str, Any],
+    padding_m: float,
+    resolution: float,
+    query_resolution: float,
+    max_panel_size: int,
+) -> list[Image.Image]:
+    bbox = padded_bbox(xy_bbox_for_building(outline, structure), padding_m)
+    dsm = read_elevation_grid(city_root, bbox, "surfaceclass", resolution, query_resolution, "max")
+    dtm = read_elevation_grid(city_root, bbox, "dtm", resolution, query_resolution, "mean")
+    ndsm = dsm - dtm
+    ndsm[~(np.isfinite(dsm) & np.isfinite(dtm))] = np.nan
+    geometry = pointcloud_geometry(outline, structure, bbox, resolution)
+    panels = [
+        height_grid_to_image(dsm, "DSM surface", "m"),
+        height_grid_to_image(dtm, "DTM terrain", "m"),
+        height_grid_to_image(ndsm, "nDSM height", "m"),
+    ]
+    for panel in panels:
+        draw_geometry(panel, geometry, "both", None)
+    return [resize_panel(panel.convert("RGB"), max_panel_size) for panel in panels]
+
+
 def render_pointcloud(args: argparse.Namespace) -> Path:
     city_root = resolve_city(args.root.resolve(), args.city)
     if args.relative:
@@ -569,6 +727,198 @@ def translated_geometry(geometry: ProjectedGeometry, left: int, top: int) -> Pro
     )
 
 
+def scale_geometry(geometry: ProjectedGeometry, scale: float) -> ProjectedGeometry:
+    if scale == 1.0:
+        return geometry
+
+    def scale_ring(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(x * scale, y * scale) for x, y in ring]
+
+    return ProjectedGeometry(
+        [scale_ring(ring) for ring in geometry.outline_rings],
+        [scale_ring(ring) for ring in geometry.hole_rings],
+        [(x * scale, y * scale) for x, y in geometry.nodes],
+        geometry.edges,
+    )
+
+
+def translated_rings(rings: list[list[tuple[float, float]]], left: int, top: int) -> list[list[tuple[float, float]]]:
+    return [[(x - left, y - top) for x, y in ring] for ring in rings]
+
+
+def scale_rings(rings: list[list[tuple[float, float]]], scale: float) -> list[list[tuple[float, float]]]:
+    if scale == 1.0:
+        return rings
+    return [[(x * scale, y * scale) for x, y in ring] for ring in rings]
+
+
+def resize_lod_inputs(
+    image: Image.Image,
+    geometry: ProjectedGeometry,
+    plane_rings: list[list[tuple[float, float]]],
+    max_panel_size: int,
+) -> tuple[Image.Image, ProjectedGeometry, list[list[tuple[float, float]]]]:
+    if max_panel_size <= 0:
+        return image, geometry, plane_rings
+    largest = max(image.size)
+    if largest <= max_panel_size:
+        return image, geometry, plane_rings
+    scale = max_panel_size / largest
+    new_size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    resampling = getattr(Image, "Resampling", Image).LANCZOS
+    return image.resize(new_size, resampling), scale_geometry(geometry, scale), scale_rings(plane_rings, scale)
+
+
+def flat_roof_z(outline: dict[str, Any]) -> float | None:
+    min_z = outline.get("min_z")
+    max_z = outline.get("max_z")
+    if min_z is not None and max_z is not None:
+        return (float(min_z) + float(max_z)) / 2.0
+    values: list[float] = []
+    for ring in roof_plane_rings(outline):
+        for point in ring:
+            if len(point) >= 3:
+                values.append(float(point[2]))
+    return sum(values) / len(values) if values else None
+
+
+def draw_filled_rings(
+    image: Image.Image,
+    rings: list[list[tuple[float, float]]],
+    fill: tuple[int, int, int, int],
+    outline: tuple[int, int, int],
+) -> None:
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    overlay_draw = ImageDraw.Draw(overlay)
+    line_width = max(2, round(min(image.size) / 170))
+    for ring in rings:
+        if len(ring) >= 3:
+            overlay_draw.polygon(ring, fill=fill)
+            overlay_draw.line(ring + [ring[0]], fill=outline + (255,), width=line_width, joint="curve")
+    image.alpha_composite(overlay)
+
+
+def draw_lod_label(image: Image.Image, title: str, subtitle: str | None = None) -> None:
+    draw = ImageDraw.Draw(image)
+    lines = [title] + ([subtitle] if subtitle else [])
+    width = min(image.width - 1, max(220, max(len(line) for line in lines) * 8 + 22))
+    height = 28 + 18 * (len(lines) - 1)
+    draw.rectangle((8, 8, width, 12 + height), fill=(0, 0, 0, 210))
+    draw.text((14, 13), title, fill=(255, 255, 255))
+    if subtitle:
+        draw.text((14, 31), subtitle, fill=(220, 220, 220))
+
+
+def draw_lod0_panel(image: Image.Image, geometry: ProjectedGeometry) -> None:
+    draw_filled_rings(image, geometry.outline_rings, LOD0_FILL, OUTLINE_COLOR)
+    draw_geometry(image, geometry, "outline", None)
+    draw_lod_label(image, "LOD0 footprint", "binary roof outline")
+
+
+def draw_lod1_panel(image: Image.Image, geometry: ProjectedGeometry, roof_z: float | None) -> None:
+    draw_filled_rings(image, geometry.outline_rings, LOD1_FILL, (255, 170, 0))
+    draw_geometry(image, geometry, "outline", None)
+    subtitle = f"single roof z {roof_z:.2f} m" if roof_z is not None else "single flat roof value"
+    draw_lod_label(image, "LOD1 flat roof", subtitle)
+
+
+def draw_lod2_panel(
+    image: Image.Image,
+    geometry: ProjectedGeometry,
+    plane_rings: list[list[tuple[float, float]]],
+) -> None:
+    rings = plane_rings or geometry.outline_rings
+    for index, ring in enumerate(rings):
+        color = LOD2_PLANE_COLORS[index % len(LOD2_PLANE_COLORS)]
+        draw_filled_rings(image, [ring], color, (244, 162, 97))
+    draw_geometry(image, geometry, "both", None)
+    draw_lod_label(image, "LOD2 roof structure", "planes and 3D graph")
+
+
+def render_aerial_lod(args: argparse.Namespace) -> Path:
+    city_root = resolve_city(args.root.resolve(), args.city)
+    image_path, image_id, outline, _structure, geometry, plane_rings = aerial_projection(
+        city_root,
+        args.building_id,
+        args.image,
+        args.pixel_size_mm,
+    )
+    bbox = combined_bbox(geometry, "both")
+    if bbox is None:
+        raise SystemExit("No projected geometry available for LOD visualization")
+    with Image.open(image_path) as source:
+        left, top, right, bottom = crop_bounds(bbox, source.width, source.height, args.padding, args.min_size)
+        base = source.crop((left, top, right, bottom)).convert("RGBA")
+    translated = translated_geometry(geometry, left, top)
+    translated_planes = translated_rings(plane_rings, left, top)
+    base, translated, translated_planes = resize_lod_inputs(base, translated, translated_planes, args.max_panel_size)
+
+    panels = [base.copy(), base.copy(), base.copy()]
+    draw_lod0_panel(panels[0], translated)
+    draw_lod1_panel(panels[1], translated, flat_roof_z(outline))
+    draw_lod2_panel(panels[2], translated, translated_planes)
+    if args.include_elevation:
+        panels.extend(
+            render_elevation_panels(
+                city_root,
+                outline,
+                _structure,
+                args.elevation_padding_m,
+                args.elevation_resolution,
+                args.query_resolution,
+                args.max_panel_size,
+            )
+        )
+
+    panel_width = max(panel.width for panel in panels)
+    panel_height = max(panel.height for panel in panels)
+    normalized_panels: list[Image.Image] = []
+    for panel in panels:
+        if panel.size == (panel_width, panel_height):
+            normalized_panels.append(panel.convert("RGB"))
+            continue
+        canvas_panel = Image.new("RGB", (panel_width, panel_height), (245, 245, 245))
+        canvas_panel.paste(panel.convert("RGB"), ((panel_width - panel.width) // 2, (panel_height - panel.height) // 2))
+        normalized_panels.append(canvas_panel)
+
+    gutter = 12
+    width = panel_width * len(normalized_panels) + gutter * (len(normalized_panels) - 1)
+    height = panel_height
+    canvas = Image.new("RGB", (width, height), (245, 245, 245))
+    for index, panel in enumerate(normalized_panels):
+        canvas.paste(panel, (index * (panel_width + gutter), 0))
+    output = args.output or default_output_path(city_root.name, args.building_id, "aerial_lod", image_id)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output)
+    print(output)
+    return output
+
+
+def render_elevation(args: argparse.Namespace) -> Path:
+    city_root = resolve_city(args.root.resolve(), args.city)
+    outline, structure = load_building(city_root, args.building_id, relative=False)
+    panels = render_elevation_panels(
+        city_root,
+        outline,
+        structure,
+        args.padding_m,
+        args.resolution,
+        args.query_resolution,
+        args.max_panel_size,
+    )
+    gutter = 12
+    width = panels[0].width * len(panels) + gutter * (len(panels) - 1)
+    height = panels[0].height
+    canvas = Image.new("RGB", (width, height), (245, 245, 245))
+    for index, panel in enumerate(panels):
+        canvas.paste(panel, (index * (panels[0].width + gutter), 0))
+    output = args.output or default_output_path(city_root.name, args.building_id, "elevation", "dsm_dtm")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output)
+    print(output)
+    return output
+
+
 def draw_geometry(image: Image.Image, geometry: ProjectedGeometry, overlay: str, label: str | None) -> None:
     draw = ImageDraw.Draw(image)
     line_width = max(2, round(min(image.size) / 180))
@@ -639,6 +989,77 @@ def build_parser() -> argparse.ArgumentParser:
     aerial.add_argument("--output", type=Path)
     aerial.add_argument("--relative", action="store_true", help="Not supported for aerial projection.")
     aerial.set_defaults(func=project_aerial)
+
+    aerial_lod = subparsers.add_parser(
+        "aerial-lod",
+        aliases=("lod",),
+        help="Render LOD0/LOD1/LOD2 side by side on an aerial COG crop.",
+    )
+    aerial_lod.add_argument("city", help="City folder name, prefix, or path.")
+    aerial_lod.add_argument("building_id", help="Building id from roof_outline.json.")
+    aerial_lod.add_argument("--image", default="best", help="Aerial image id, or 'best' to select a visible image.")
+    aerial_lod.add_argument(
+        "--pixel-size-mm",
+        type=float,
+        default=None,
+        help="Override settings.json pixel_size_mm for aerial camera projection.",
+    )
+    aerial_lod.add_argument("--padding", type=int, default=180)
+    aerial_lod.add_argument("--min-size", type=int, default=420, help="Minimum output crop width/height in pixels.")
+    aerial_lod.add_argument(
+        "--max-panel-size",
+        type=int,
+        default=1400,
+        help="Resize each LOD panel so its largest side is at most this many pixels; use 0 to disable.",
+    )
+    aerial_lod.add_argument(
+        "--include-elevation",
+        action="store_true",
+        help="Append DSM, DTM, and nDSM height-map panels from released COPC products.",
+    )
+    aerial_lod.add_argument(
+        "--elevation-padding-m",
+        type=float,
+        default=25.0,
+        help="Metric crop padding for appended elevation panels.",
+    )
+    aerial_lod.add_argument(
+        "--elevation-resolution",
+        type=float,
+        default=0.5,
+        help="Meters per pixel for appended elevation panels.",
+    )
+    aerial_lod.add_argument(
+        "--query-resolution",
+        type=float,
+        default=0.75,
+        help="COPC query resolution for appended elevation panels.",
+    )
+    aerial_lod.add_argument("--output", type=Path)
+    aerial_lod.set_defaults(func=render_aerial_lod)
+
+    elevation = subparsers.add_parser(
+        "elevation",
+        help="Render DSM, DTM, and nDSM height-map panels from released COPC products.",
+    )
+    elevation.add_argument("city", help="City folder name, prefix, or path.")
+    elevation.add_argument("building_id", help="Building id from roof_outline.json.")
+    elevation.add_argument("--padding-m", type=float, default=25.0, help="Crop padding in source CRS meters.")
+    elevation.add_argument("--resolution", type=float, default=0.5, help="Output meters per pixel.")
+    elevation.add_argument(
+        "--query-resolution",
+        type=float,
+        default=0.75,
+        help="COPC query resolution in source CRS meters.",
+    )
+    elevation.add_argument(
+        "--max-panel-size",
+        type=int,
+        default=1400,
+        help="Resize each panel so its largest side is at most this many pixels; use 0 to disable.",
+    )
+    elevation.add_argument("--output", type=Path)
+    elevation.set_defaults(func=render_elevation)
 
     pointcloud = subparsers.add_parser(
         "pointcloud",

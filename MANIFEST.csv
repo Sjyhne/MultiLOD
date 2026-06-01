@@ -4,7 +4,7 @@ CITATION.cff,,project_metadata,.cff,522
 DATASET_CARD.md,,project_metadata,.md,2753
 LICENSE,,project_metadata,,699
 MANIFEST.md,,project_metadata,.md,579
-README.md,,project_metadata,.md,4064
+README.md,,project_metadata,.md,4899
 bergen_tt14544/bergen.json,bergen_tt14544,aoi,.json,815
 bergen_tt14544/cog/14544_14_032_00479.tif,bergen_tt14544,aerial_cog,.tif,692998739
 bergen_tt14544/cog/14544_14_033_00480.tif,bergen_tt14544,aerial_cog,.tif,693799267
@@ -371,7 +371,7 @@ bergen_tt14544/relative_roof_structure.json,bergen_tt14544,building_metadata,.js
 bergen_tt14544/roof_outline.json,bergen_tt14544,building_metadata,.json,18551914
 bergen_tt14544/roof_structure.json,bergen_tt14544,building_metadata,.json,41365410
 bergen_tt14544/settings.json,bergen_tt14544,building_metadata,.json,324845
-docs/examples.md,,documentation,.md,547
+docs/examples.md,,documentation,.md,992
 docs/provenance.md,,documentation,.md,1716
 docs/release.md,,documentation,.md,1914
 docs/schema.md,,documentation,.md,2953
@@ -1005,7 +1005,7 @@ stavanger_fg14579/roof_structure.json,stavanger_fg14579,building_metadata,.json,
 stavanger_fg14579/settings.json,stavanger_fg14579,building_metadata,.json,1106656
 stavanger_fg14579/stavanger.json,stavanger_fg14579,aoi,.json,753
 tools/multilod_dataset.py,,tooling,.py,20198
-tools/multilod_project.py,,tooling,.py,26637
+tools/multilod_project.py,,tooling,.py,42911
 tromso_fg14601/cog/14601_11_029_20440.tif,tromso_fg14601,aerial_cog,.tif,944098631
 tromso_fg14601/cog/14601_11_030_20439.tif,tromso_fg14601,aerial_cog,.tif,954309203
 tromso_fg14601/cog/14601_11_031_20438.tif,tromso_fg14601,aerial_cog,.tif,986054410

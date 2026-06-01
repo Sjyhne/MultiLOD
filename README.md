@@ -100,12 +100,36 @@ Create a cropped overlay of one building on the best matching aerial image:
 python tools/multilod_project.py aerial bergen 191158 --output /tmp/bergen_191158_aerial.png
 ```
 
+Create a side-by-side aerial LOD visualization:
+
+```bash
+python tools/multilod_project.py aerial-lod bergen 191158 --output /tmp/bergen_191158_aerial_lod.png
+```
+
+The LOD panels use the same aerial crop: LOD0 shows the binary footprint, LOD1
+shows a flat single-height roof footprint, and LOD2 shows roof planes and the
+3D roof-structure graph.
+
+Create DSM, DTM, and nDSM height-map panels from the released COPC products:
+
+```bash
+python tools/multilod_project.py elevation bergen 191158 --output /tmp/bergen_191158_elevation.png
+```
+
+Append those elevation panels to the aerial LOD comparison:
+
+```bash
+python tools/multilod_project.py aerial-lod bergen 191158 --include-elevation --output /tmp/bergen_191158_lod_elevation.png
+```
+
 Useful options:
 
 - `--overlay outline`, `--overlay structure`, or `--overlay both`.
 - `--image <id-or-file>` to choose a specific aerial image id.
 - `--pixel-size-mm` in `aerial` mode to override the city-specific fallback
   camera pixel size from `raw_to_map/config.py`.
+- `--resolution` in `elevation` mode controls meters per pixel for DSM, DTM,
+  and nDSM height maps.
 
 The projection helper depends on Pillow and numpy for aerial overlays. Point
 cloud overlays additionally require laspy with COPC support. The existing
