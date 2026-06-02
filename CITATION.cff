@@ -12,5 +12,5 @@ url: "TBD"
 doi: "TBD"
 abstract: >-
   MultiLOD is a multimodal urban building dataset linking roof outlines, roof
-  structure graphs, aerial imagery, point-cloud products, terrain products, and
-  Sentinel-2 exports for selected Norwegian cities.
+  structure graphs, aerial imagery, point-cloud products, and terrain products
+  for selected Norwegian cities.

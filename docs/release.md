@@ -62,3 +62,7 @@ Before upload:
    real files.
 4. Generate `MANIFEST.csv` from the final release root.
 5. Generate `MANIFEST.sha256.csv` for the uploaded artifact.
+
+## Open Release TODOs
+
+- Generate `MANIFEST.sha256.csv` once the final shared artifact layout is fixed.
