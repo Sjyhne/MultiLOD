@@ -1,0 +1,21 @@
+# Exact, reproducible configuration for this baseline.
+# Worked-example placeholder values.
+task: lod2
+method: example_baseline
+
+seed: 0
+inputs:
+  - aerial_cog
+  # - surfaceclass_copc
+  # - dtm_copc
+
+train:
+  split: train
+  val_split: val
+  epochs: 0
+  batch_size: 1
+  lr: 0.0
+
+eval:
+  split: test
+  metrics: [node_f1, edge_f1, z_mae, z_rmse]

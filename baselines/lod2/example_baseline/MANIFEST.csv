@@ -1,0 +1,2 @@
+path,bytes,sha256,hosted
+checkpoints/model.ckpt,,,dataset-host

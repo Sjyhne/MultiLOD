@@ -1,0 +1,8 @@
+{
+  "task": "lod2",
+  "split": "test",
+  "method": "example_baseline",
+  "n_buildings": 0,
+  "metrics": {},
+  "_comment": "Placeholder. Generate with baselines/common/eval.py; do not hand-edit values."
+}

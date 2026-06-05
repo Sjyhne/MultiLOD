@@ -35,3 +35,11 @@ __pycache__/
 
 # Expensive generated release artifacts.
 MANIFEST.sha256.csv
+
+# Baseline heavy artifacts: host with the dataset, like the city folders.
+baselines/**/checkpoints/
+baselines/**/predictions/
+*.ckpt
+*.pt
+*.pth
+*.onnx
