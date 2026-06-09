@@ -32,7 +32,7 @@ baselines/
 ├── tasks/                  # one contract per LOD level
 │   ├── lod0.md  lod0_5.md  lod1.md  lod2.md
 ├── splits/                 # shared across all LOD tasks (same buildings)
-│   └── multilod__{train,val,test}.json
+│   └── multilod__{train,val}.json
 └── <task>/                 # lod0/ lod0_5/ lod1/ lod2/
     └── <method>/
         ├── card.md
@@ -53,9 +53,9 @@ stdlib-only: it inspects baseline metadata without importing baseline code.
 
 ## Adding a baseline
 
-1. Reuse the shared frozen split `splits/multilod__{train,val,test}.json`
+1. Reuse the shared frozen split `splits/multilod__{train,val}.json`
    (keyed by city → `building_id`). The four LOD tasks share one split so a
-   building is never train for one level and test for another. Only add a
+   building is never train for one level and val for another. Only add a
    `splits/<task>__<split>.json` override if a task genuinely needs a different
    building set.
 2. Create `<task>/<method>/` and copy `BASELINE_CARD_TEMPLATE.md` to `card.md`.

@@ -1,0 +1,83 @@
+[
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "247292",
+    "explicit_gap_m": 126.89000072899641,
+    "median_seg_m": 8.910000024363399,
+    "n_vertices": 38,
+    "n_graphs_in_crop": 4,
+    "n_neighbor_graphs": 3
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "65400",
+    "explicit_gap_m": 120.85069165837565,
+    "median_seg_m": 10.156040916561418,
+    "n_vertices": 8,
+    "n_graphs_in_crop": 9,
+    "n_neighbor_graphs": 8
+  },
+  {
+    "city": "tromso_fg14601",
+    "building_id": "122836",
+    "explicit_gap_m": 71.60970464952186,
+    "median_seg_m": 11.838838624779077,
+    "n_vertices": 4,
+    "n_graphs_in_crop": 8,
+    "n_neighbor_graphs": 7
+  },
+  {
+    "city": "tromso_fg14601",
+    "building_id": "100935",
+    "explicit_gap_m": 61.28632881805598,
+    "median_seg_m": 6.618798984832347,
+    "n_vertices": 4,
+    "n_graphs_in_crop": 6,
+    "n_neighbor_graphs": 5
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "218060",
+    "explicit_gap_m": 46.47129019396962,
+    "median_seg_m": 4.297394572107947,
+    "n_vertices": 20,
+    "n_graphs_in_crop": 8,
+    "n_neighbor_graphs": 7
+  },
+  {
+    "city": "rana_tt14443",
+    "building_id": "188873",
+    "explicit_gap_m": 43.3415505012818,
+    "median_seg_m": 8.223168487646753,
+    "n_vertices": 20,
+    "n_graphs_in_crop": 2,
+    "n_neighbor_graphs": 1
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "65403",
+    "explicit_gap_m": 29.18327027819298,
+    "median_seg_m": 1.6025511584522107,
+    "n_vertices": 20,
+    "n_graphs_in_crop": 2,
+    "n_neighbor_graphs": 1
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "257937",
+    "explicit_gap_m": 25.53681271579621,
+    "median_seg_m": 4.847796538131802,
+    "n_vertices": 20,
+    "n_graphs_in_crop": 6,
+    "n_neighbor_graphs": 5
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "65398",
+    "explicit_gap_m": 20.50994154469001,
+    "median_seg_m": 3.007806517892801,
+    "n_vertices": 20,
+    "n_graphs_in_crop": 3,
+    "n_neighbor_graphs": 2
+  }
+]

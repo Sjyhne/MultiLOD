@@ -2,5 +2,5 @@
 # These are intentionally separate from the stdlib-only root dataset tooling
 # (tools/multilod_dataset.py, tools/multilod_baselines.py). Pin as needed.
 numpy
-# torch
-# add task-specific dependencies below
+torch
+Pillow

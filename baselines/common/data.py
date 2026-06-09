@@ -36,14 +36,16 @@ def load_split(split: str, task: str | None = None) -> dict[str, list[str]]:
     return data["buildings"]
 
 
-def load_roof_structure(city_dir: Path) -> dict:
-    """Load ``roof_structure.json`` (nodes/edges per building)."""
-    return json.loads((city_dir / "roof_structure.json").read_text())
+def load_roof_structure(city_dir: Path, *, relative: bool = True) -> dict:
+    """Load roof structure targets (relative by default for baseline tasks)."""
+    name = "relative_roof_structure.json" if relative else "roof_structure.json"
+    return json.loads((city_dir / name).read_text())
 
 
-def load_roof_outline(city_dir: Path) -> dict:
-    """Load ``roof_outline.json`` (roof-plane polygons per building)."""
-    return json.loads((city_dir / "roof_outline.json").read_text())
+def load_roof_outline(city_dir: Path, *, relative: bool = True) -> dict:
+    """Load roof outline targets (relative by default for baseline tasks)."""
+    name = "relative_roof_outline.json" if relative else "roof_outline.json"
+    return json.loads((city_dir / name).read_text())
 
 
 def iter_split_buildings(split: str, task: str | None = None):

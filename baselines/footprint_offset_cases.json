@@ -1,0 +1,145 @@
+[
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "312940",
+    "gap_m": 42.251399993896484,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 3.108079195022583,
+    "mean_offset_m": 0.014898982465541857,
+    "n_bad_offsets": 3,
+    "n_struct_nodes": 1744,
+    "is_stub_structure": false
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "38952",
+    "gap_m": 4.714609146118164,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 2.1471729278564453,
+    "mean_offset_m": 0.26839661598205566,
+    "n_bad_offsets": 1,
+    "n_struct_nodes": 13,
+    "is_stub_structure": false
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "208294",
+    "gap_m": 22.62059783935547,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 1.6875,
+    "mean_offset_m": 0.1875,
+    "n_bad_offsets": 1,
+    "n_struct_nodes": 144,
+    "is_stub_structure": false
+  },
+  {
+    "city": "sandvika_fg14588",
+    "building_id": "64760",
+    "gap_m": 26.429445266723633,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 1.25,
+    "mean_offset_m": 0.041666666666666664,
+    "n_bad_offsets": 1,
+    "n_struct_nodes": 196,
+    "is_stub_structure": false
+  },
+  {
+    "city": "sandvika_fg14588",
+    "building_id": "70545",
+    "gap_m": 22.189876556396484,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 1.231107234954834,
+    "mean_offset_m": 0.4135137718993348,
+    "n_bad_offsets": 40,
+    "n_struct_nodes": 385,
+    "is_stub_structure": false
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "257937",
+    "gap_m": 25.613183975219727,
+    "post_heal_gap_m": 0.0,
+    "max_offset_m": 1.0680004358291626,
+    "mean_offset_m": 0.15994213819503783,
+    "n_bad_offsets": 6,
+    "n_struct_nodes": 101,
+    "is_stub_structure": false
+  },
+  {
+    "city": "sandvika_fg14588",
+    "building_id": "46016",
+    "gap_m": 7.752267837524414,
+    "post_heal_gap_m": 1.1473474502563477,
+    "max_offset_m": 1.2884705066680908,
+    "mean_offset_m": 1.027564351305817,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "287576",
+    "gap_m": 4.506938934326172,
+    "post_heal_gap_m": 1.1473474502563477,
+    "max_offset_m": 1.1792476177215576,
+    "mean_offset_m": 1.0209338547605458,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "sandvika_fg14588",
+    "building_id": "45970",
+    "gap_m": 7.6365180015563965,
+    "post_heal_gap_m": 1.1180340051651,
+    "max_offset_m": 1.25,
+    "mean_offset_m": 1.012231794270602,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "313654",
+    "gap_m": 16.807735443115234,
+    "post_heal_gap_m": 1.1180340051651,
+    "max_offset_m": 1.1961036920547485,
+    "mean_offset_m": 1.0324028025973926,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "tromso_fg14601",
+    "building_id": "122853",
+    "gap_m": 5.646141052246094,
+    "post_heal_gap_m": 1.0915155410766602,
+    "max_offset_m": 1.25,
+    "mean_offset_m": 1.0244532904841683,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "205683",
+    "gap_m": 5.5625,
+    "post_heal_gap_m": 1.007782220840454,
+    "max_offset_m": 1.25,
+    "mean_offset_m": 0.9365833591331135,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  },
+  {
+    "city": "bergen_tt14544",
+    "building_id": "206993",
+    "gap_m": 5.335702896118164,
+    "post_heal_gap_m": 0.9013878107070923,
+    "max_offset_m": 1.2884705066680908,
+    "mean_offset_m": 1.0618535867243102,
+    "n_bad_offsets": 66,
+    "n_struct_nodes": 2,
+    "is_stub_structure": true
+  }
+]

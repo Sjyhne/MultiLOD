@@ -19,6 +19,10 @@ from __future__ import annotations
 
 import math
 
+# HEAT outdoor default (woodfrog/heat metrics/get_metric.py). Use when
+# ``coord_space`` is ``"pixel"``; see baselines/common/projection.py.
+DEFAULT_NODE_DIST_THRESH_PX = 8.0
+
 
 def _xy(point) -> tuple[float, float]:
     """Take the (x, y) of a point, dropping any z."""
@@ -114,13 +118,17 @@ def edge_detection(pred_edges, gt_edges, matches) -> dict:
 
 
 def roof_graph_metrics(
-    pred_nodes, pred_edges, gt_nodes, gt_edges, dist_thresh: float = 2.0
+    pred_nodes,
+    pred_edges,
+    gt_nodes,
+    gt_edges,
+    dist_thresh: float = DEFAULT_NODE_DIST_THRESH_PX,
 ) -> dict:
     """Combined node + edge detection for one building (depth ignored).
 
-    ``dist_thresh`` is in the units of the evaluation space -- meters for
-    plan-view coordinates, pixels if nodes are projected into the image. Record
-    the chosen value and space in the task contract.
+    ``dist_thresh`` is in the units of the evaluation space. Image baselines use
+    pixel coordinates on a fixed crop (default 8 px, HEAT outdoor). CRS-only
+    baselines should pass an explicit meter threshold.
     """
     matches, _ = match_nodes(pred_nodes, gt_nodes, dist_thresh)
     nodes = node_detection(pred_nodes, gt_nodes, dist_thresh)

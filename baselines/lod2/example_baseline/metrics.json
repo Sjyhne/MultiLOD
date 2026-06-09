@@ -1,6 +1,6 @@
 {
   "task": "lod2",
-  "split": "test",
+  "split": "val",
   "method": "example_baseline",
   "n_buildings": 0,
   "metrics": {},

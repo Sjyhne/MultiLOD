@@ -17,5 +17,5 @@ train:
   lr: 0.0
 
 eval:
-  split: test
+  split: val
   metrics: [node_f1, edge_f1, z_mae, z_rmse]

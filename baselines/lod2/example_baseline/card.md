@@ -11,7 +11,7 @@ demonstrate the directory contract. It does not yet produce real results.
 ## Task
 
 - Task: `lod2` (see `baselines/tasks/lod2.md`).
-- Split(s): `splits/multilod__test.json`.
+- Split(s): `splits/multilod__val.json`.
 - Metric(s): `node_f1`, `edge_f1`, `z_mae`, `z_rmse`.
 
 ## Method
@@ -34,7 +34,7 @@ See `config.yaml`.
 
 ## Results
 
-Reported on `test`, produced by `baselines/common/eval.py` into `metrics.json`.
+Reported on `val`, produced by `baselines/common/eval.py` into `metrics.json`.
 
 | metric     | value |
 | ---------- | ----- |

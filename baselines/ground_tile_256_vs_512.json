@@ -1,0 +1,184 @@
+[
+  {
+    "city": "bergen_tt14544",
+    "building_id": "191158",
+    "col_0": {
+      "gsd_m_per_px": 0.05263626496661646,
+      "native_crop_px": 243,
+      "network_size": 256,
+      "scale": 1.0534979423868314,
+      "ground_size_m": 12.8,
+      "n_buildings": 1,
+      "n_nodes": 41,
+      "n_edges": 40,
+      "n_boundary_nodes": 23
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.05263626496661646,
+      "native_crop_px": 486,
+      "network_size": 512,
+      "scale": 1.0534979423868314,
+      "ground_size_m": 25.6,
+      "n_buildings": 3,
+      "n_nodes": 138,
+      "n_edges": 163,
+      "n_boundary_nodes": 42
+    }
+  },
+  {
+    "city": "kristiansand_fg14619",
+    "building_id": "86713",
+    "col_0": {
+      "gsd_m_per_px": 0.06921594678405914,
+      "native_crop_px": 185,
+      "network_size": 256,
+      "scale": 1.3837837837837839,
+      "ground_size_m": 12.8,
+      "n_buildings": 1,
+      "n_nodes": 17,
+      "n_edges": 17,
+      "n_boundary_nodes": 4
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.06921594678405914,
+      "native_crop_px": 370,
+      "network_size": 512,
+      "scale": 1.3837837837837839,
+      "ground_size_m": 25.6,
+      "n_buildings": 2,
+      "n_nodes": 21,
+      "n_edges": 22,
+      "n_boundary_nodes": 3
+    }
+  },
+  {
+    "city": "rana_tt14443",
+    "building_id": "154199",
+    "col_0": {
+      "gsd_m_per_px": 0.09902296458465963,
+      "native_crop_px": 129,
+      "network_size": 256,
+      "scale": 1.9844961240310077,
+      "ground_size_m": 12.8,
+      "n_buildings": 2,
+      "n_nodes": 12,
+      "n_edges": 12,
+      "n_boundary_nodes": 3
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.09902296458465963,
+      "native_crop_px": 259,
+      "network_size": 512,
+      "scale": 1.9768339768339769,
+      "ground_size_m": 25.6,
+      "n_buildings": 2,
+      "n_nodes": 12,
+      "n_edges": 12,
+      "n_boundary_nodes": 3
+    }
+  },
+  {
+    "city": "stavanger_fg14579",
+    "building_id": "38586",
+    "col_0": {
+      "gsd_m_per_px": 0.0499119984847686,
+      "native_crop_px": 256,
+      "network_size": 256,
+      "scale": 1.0,
+      "ground_size_m": 12.8,
+      "n_buildings": 1,
+      "n_nodes": 8,
+      "n_edges": 4,
+      "n_boundary_nodes": 8
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.0499119984847686,
+      "native_crop_px": 513,
+      "network_size": 512,
+      "scale": 0.9980506822612085,
+      "ground_size_m": 25.6,
+      "n_buildings": 1,
+      "n_nodes": 4,
+      "n_edges": 4,
+      "n_boundary_nodes": 0
+    }
+  },
+  {
+    "city": "tromso_fg14601",
+    "building_id": "98453",
+    "col_0": {
+      "gsd_m_per_px": 0.07374122961758843,
+      "native_crop_px": 174,
+      "network_size": 256,
+      "scale": 1.471264367816092,
+      "ground_size_m": 12.8,
+      "n_buildings": 2,
+      "n_nodes": 15,
+      "n_edges": 15,
+      "n_boundary_nodes": 5
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.07374122961758843,
+      "native_crop_px": 347,
+      "network_size": 512,
+      "scale": 1.4755043227665705,
+      "ground_size_m": 25.6,
+      "n_buildings": 3,
+      "n_nodes": 25,
+      "n_edges": 27,
+      "n_boundary_nodes": 8
+    }
+  },
+  {
+    "city": "sandvika_fg14588",
+    "building_id": "27285",
+    "col_0": {
+      "gsd_m_per_px": 0.10300536556978665,
+      "native_crop_px": 124,
+      "network_size": 256,
+      "scale": 2.064516129032258,
+      "ground_size_m": 12.8,
+      "n_buildings": 2,
+      "n_nodes": 11,
+      "n_edges": 8,
+      "n_boundary_nodes": 7
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.10300536556978665,
+      "native_crop_px": 249,
+      "network_size": 512,
+      "scale": 2.0562248995983934,
+      "ground_size_m": 25.6,
+      "n_buildings": 2,
+      "n_nodes": 12,
+      "n_edges": 12,
+      "n_boundary_nodes": 0
+    }
+  },
+  {
+    "city": "trondheim_tt14313",
+    "building_id": "383229",
+    "col_0": {
+      "gsd_m_per_px": 0.2494860387443937,
+      "native_crop_px": 51,
+      "network_size": 256,
+      "scale": 5.019607843137255,
+      "ground_size_m": 12.8,
+      "n_buildings": 2,
+      "n_nodes": 10,
+      "n_edges": 10,
+      "n_boundary_nodes": 3
+    },
+    "col_1": {
+      "gsd_m_per_px": 0.2494860387443937,
+      "native_crop_px": 103,
+      "network_size": 512,
+      "scale": 4.970873786407767,
+      "ground_size_m": 25.6,
+      "n_buildings": 2,
+      "n_nodes": 14,
+      "n_edges": 15,
+      "n_boundary_nodes": 3
+    }
+  }
+]

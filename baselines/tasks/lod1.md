@@ -22,8 +22,10 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 
 ## Evaluation protocol
 
+- Footprint is evaluated in **pixel space** on the aerial crop; ``roof_height``
+  is evaluated in **meters** (see `baselines/common/projection.py`).
 - Per building, aggregated (mean) over the split, aligned by `building_id`.
-- Shared frozen split `splits/multilod__test.json`. Do not tune on test.
+- Shared frozen split `splits/multilod__val.json` for evaluation.
 - Metrics computed by `baselines/common/eval.py`.
 
 ## Metrics
@@ -36,4 +38,4 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 
 ## Splits
 
-Shared: `splits/multilod__{train,val,test}.json`.
+Shared: `splits/multilod__{train,val}.json`.

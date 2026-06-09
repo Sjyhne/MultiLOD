@@ -16,14 +16,21 @@ Any subset of (record the subset used in the baseline `card.md`):
 
 ## Targets
 
-Footprint ring from `roof_outline.json` `exterior`, using the `(x, y)`
-components (heights ignored at LOD0). Coordinates are in the city acquisition
-CRS (`settings.json` `AP_coordinate_system`); see `docs/schema.md`.
+Footprint ring from `relative_roof_outline.json` `exterior`, using the `(x, y)`
+components (heights ignored at LOD0). Rings are stored open (first vertex not
+repeated). When the last→first gap is suspiciously large, baselines bridge the
+gap along the shortest path in `relative_roof_structure.json` before closing via
+``prepare_footprint_xy`` in ``baselines/common/targets.py``. Coordinates are in
+the city acquisition CRS (`settings.json` `AP_coordinate_system`); see
+`docs/schema.md`.
 
 ## Evaluation protocol
 
+- For image baselines, footprint polygons are evaluated in **pixel space** on the
+  per-building aerial crop (`baselines/common/projection.py`). Predictions must
+  use the same crop frame.
 - Per building, aggregated (mean) over the split, aligned by `building_id`.
-- Shared frozen split `splits/multilod__test.json`. Do not tune on test.
+- Shared frozen split `splits/multilod__val.json` for evaluation.
 - Metrics computed by `baselines/common/eval.py`.
 
 ## Metrics
@@ -35,4 +42,4 @@ CRS (`settings.json` `AP_coordinate_system`); see `docs/schema.md`.
 
 ## Splits
 
-Shared: `splits/multilod__{train,val,test}.json`.
+Shared: `splits/multilod__{train,val}.json`.
