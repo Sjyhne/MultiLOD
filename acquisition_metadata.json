@@ -1,0 +1,58 @@
+[
+  {
+    "city": "bergen_tt14544",
+    "project_id": "TT-14544",
+    "acquisition_year": 2022,
+    "acquisition_date": "2022-05-19",
+    "gsd_m": 0.05,
+    "crs": "EPSG:25832"
+  },
+  {
+    "city": "kristiansand_fg14619",
+    "project_id": "FG-14619",
+    "acquisition_year": 2024,
+    "acquisition_date": "",
+    "gsd_m": 0.07,
+    "crs": "EPSG:25832"
+  },
+  {
+    "city": "rana_tt14443",
+    "project_id": "TT-14443",
+    "acquisition_year": 2019,
+    "acquisition_date": "",
+    "gsd_m": 0.1,
+    "crs": "EPSG:25833"
+  },
+  {
+    "city": "sandvika_fg14588",
+    "project_id": "FG-14588",
+    "acquisition_year": 2023,
+    "acquisition_date": "",
+    "gsd_m": 0.1,
+    "crs": "EPSG:25832"
+  },
+  {
+    "city": "stavanger_fg14579",
+    "project_id": "FG-14579",
+    "acquisition_year": 2023,
+    "acquisition_date": "",
+    "gsd_m": 0.05,
+    "crs": "EPSG:25832"
+  },
+  {
+    "city": "tromso_fg14601",
+    "project_id": "FG-14601",
+    "acquisition_year": 2023,
+    "acquisition_date": "",
+    "gsd_m": 0.06,
+    "crs": "EPSG:25833"
+  },
+  {
+    "city": "trondheim_tt14313",
+    "project_id": "TT-14313",
+    "acquisition_year": 2017,
+    "acquisition_date": "",
+    "gsd_m": 0.25,
+    "crs": "EPSG:25832"
+  }
+]

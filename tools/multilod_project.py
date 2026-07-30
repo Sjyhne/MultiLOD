@@ -29,8 +29,13 @@ OUTLINE_COLOR = (255, 220, 0)
 HOLE_COLOR = (0, 220, 255)
 STRUCTURE_COLOR = (255, 70, 70)
 NODE_COLOR = (255, 255, 255)
+LOD05_STRUCTURE_COLOR = (0, 220, 120)
 LOD0_FILL = (0, 180, 255, 72)
+LOD05_FILL = (42, 157, 143, 46)
 LOD1_FILL = (255, 170, 0, 86)
+ARTIFICIAL_DUPLICATE_DISTANCE_TOLERANCE_M = 0.10
+ARTIFICIAL_DUPLICATE_ANGLE_TOLERANCE_DEG = 3.0
+ARTIFICIAL_DUPLICATE_MIN_OVERLAP_M = 0.20
 LOD2_PLANE_COLORS = (
     (42, 157, 143, 70),
     (233, 196, 106, 76),
@@ -86,15 +91,36 @@ CITY_CAMERA_FALLBACKS = {
 
 
 @dataclass(frozen=True)
+class ProjectedEdge:
+    source: int
+    target: int
+    artificial: bool = False
+    duplicate_2d: bool = False
+
+
+@dataclass(frozen=True)
 class ProjectedGeometry:
     outline_rings: list[list[tuple[float, float]]]
     hole_rings: list[list[tuple[float, float]]]
     nodes: list[tuple[float, float]]
-    edges: list[tuple[int, int]]
+    edges: list[ProjectedEdge]
+
+
+def contains_city_dirs(root: Path) -> bool:
+    if not root.is_dir():
+        return False
+    return any(
+        path.is_dir() and (path / "settings.json").is_file()
+        for path in root.glob(CITY_DIR_RE)
+    )
 
 
 def dataset_root_from_script() -> Path:
-    return Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[1]
+    nested_dataset_root = repo_root / "dataset"
+    if contains_city_dirs(nested_dataset_root):
+        return nested_dataset_root
+    return repo_root
 
 
 def load_json(path: Path) -> Any:
@@ -164,6 +190,114 @@ def as_xyz(point: list[float], fallback_z: float = 0.0) -> tuple[float, float, f
     return float(point[0]), float(point[1]), float(z)
 
 
+def edge_attributes(edge: list[Any]) -> dict[str, Any]:
+    if len(edge) >= 3 and isinstance(edge[2], dict):
+        return edge[2]
+    return {}
+
+
+def is_artificial_edge(edge: list[Any]) -> bool:
+    attributes = edge_attributes(edge)
+    component_type = attributes.get("component_type")
+    return attributes.get("segment_kind") == "artificial" or (
+        isinstance(component_type, str) and component_type.startswith("artificial")
+    )
+
+
+def segment_2d(nodes: list[list[float]], edge: list[Any]) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    if len(edge) < 2:
+        return None
+    source, target = int(edge[0]), int(edge[1])
+    if source < 0 or target < 0 or source >= len(nodes) or target >= len(nodes):
+        return None
+    return (float(nodes[source][0]), float(nodes[source][1])), (float(nodes[target][0]), float(nodes[target][1]))
+
+
+def segment_length_2d(segment: tuple[tuple[float, float], tuple[float, float]]) -> float:
+    (x1, y1), (x2, y2) = segment
+    return math.hypot(x2 - x1, y2 - y1)
+
+
+def point_line_distance_2d(
+    point: tuple[float, float],
+    start: tuple[float, float],
+    end: tuple[float, float],
+) -> float:
+    px, py = point
+    ax, ay = start
+    bx, by = end
+    dx = bx - ax
+    dy = by - ay
+    denominator = math.hypot(dx, dy)
+    if denominator == 0:
+        return math.hypot(px - ax, py - ay)
+    return abs(dy * px - dx * py + bx * ay - by * ax) / denominator
+
+
+def segment_overlap_length_2d(
+    candidate: tuple[tuple[float, float], tuple[float, float]],
+    reference: tuple[tuple[float, float], tuple[float, float]],
+    distance_tolerance_m: float = ARTIFICIAL_DUPLICATE_DISTANCE_TOLERANCE_M,
+    angle_tolerance_deg: float = ARTIFICIAL_DUPLICATE_ANGLE_TOLERANCE_DEG,
+) -> float:
+    start, end = candidate
+    ref_start, ref_end = reference
+    candidate_length = segment_length_2d(candidate)
+    reference_length = segment_length_2d(reference)
+    if candidate_length < 1e-9 or reference_length < 1e-9:
+        return 0.0
+
+    ux = (end[0] - start[0]) / candidate_length
+    uy = (end[1] - start[1]) / candidate_length
+    vx = (ref_end[0] - ref_start[0]) / reference_length
+    vy = (ref_end[1] - ref_start[1]) / reference_length
+    if abs(ux * vx + uy * vy) < math.cos(math.radians(angle_tolerance_deg)):
+        return 0.0
+    if (
+        point_line_distance_2d(ref_start, start, end) > distance_tolerance_m
+        or point_line_distance_2d(ref_end, start, end) > distance_tolerance_m
+    ):
+        return 0.0
+
+    def project(point: tuple[float, float]) -> float:
+        return (point[0] - start[0]) * ux + (point[1] - start[1]) * uy
+
+    ref_min, ref_max = sorted((project(ref_start), project(ref_end)))
+    return max(0.0, min(candidate_length, ref_max) - max(0.0, ref_min))
+
+
+def duplicate_artificial_edge_indices_2d(structure: dict[str, Any]) -> set[int]:
+    """Artificial edges that collapse onto real/source edges when z is ignored."""
+    nodes = structure.get("nodes") or []
+    real_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    artificial_segments: list[tuple[int, tuple[tuple[float, float], tuple[float, float]]]] = []
+
+    for index, edge in enumerate(structure.get("edges") or []):
+        segment = segment_2d(nodes, edge)
+        if segment is None:
+            continue
+        if is_artificial_edge(edge):
+            artificial_segments.append((index, segment))
+        else:
+            real_segments.append(segment)
+
+    duplicate_indices: set[int] = set()
+    if not real_segments:
+        return duplicate_indices
+
+    for index, artificial_segment in artificial_segments:
+        artificial_length = segment_length_2d(artificial_segment)
+        if artificial_length < 1e-9:
+            continue
+        best_overlap = max(
+            segment_overlap_length_2d(artificial_segment, real_segment)
+            for real_segment in real_segments
+        )
+        if best_overlap >= min(ARTIFICIAL_DUPLICATE_MIN_OVERLAP_M, artificial_length * 0.5):
+            duplicate_indices.add(index)
+    return duplicate_indices
+
+
 def primary_outline_rings(outline: dict[str, Any]) -> tuple[list[list[list[float]]], list[list[list[float]]]]:
     rings = [outline["exterior"]] if outline.get("exterior") else []
     holes = list(outline.get("holes") or [])
@@ -222,7 +356,7 @@ def project_structure_aerial(
     pixel_size_mm: float,
     ppa_x_mm: float,
     ppa_y_mm: float,
-) -> tuple[list[tuple[float, float]], list[tuple[int, int]]]:
+) -> tuple[list[tuple[float, float]], list[ProjectedEdge]]:
     nodes: list[tuple[float, float]] = []
     node_map: dict[int, int] = {}
     for index, node in enumerate(structure.get("nodes") or []):
@@ -231,13 +365,21 @@ def project_structure_aerial(
             continue
         node_map[index] = len(nodes)
         nodes.append(projected)
-    edges: list[tuple[int, int]] = []
-    for edge in structure.get("edges") or []:
+    duplicate_indices = duplicate_artificial_edge_indices_2d(structure)
+    edges: list[ProjectedEdge] = []
+    for index, edge in enumerate(structure.get("edges") or []):
         if len(edge) < 2:
             continue
         source, target = int(edge[0]), int(edge[1])
         if source in node_map and target in node_map:
-            edges.append((node_map[source], node_map[target]))
+            edges.append(
+                ProjectedEdge(
+                    node_map[source],
+                    node_map[target],
+                    artificial=is_artificial_edge(edge),
+                    duplicate_2d=index in duplicate_indices,
+                )
+            )
     return nodes, edges
 
 
@@ -332,6 +474,7 @@ def project_aerial(args: argparse.Namespace) -> Path:
         args.min_size,
         args.overlay,
         label=f"{city_root.name} {args.building_id} {image_id}",
+        structure_edge_mode=args.structure_edge_mode,
     )
 
 
@@ -410,7 +553,10 @@ def pointcloud_paths(city_root: Path, product: str) -> list[Path]:
 
 
 def header_xy_bbox(path: Path) -> tuple[float, float, float, float]:
-    import laspy
+    try:
+        import laspy
+    except ImportError as exc:  # pragma: no cover - exercised by users without deps.
+        raise SystemExit("Point-cloud projection needs laspy with COPC support.") from exc
 
     with laspy.open(path) as reader:
         header = reader.header
@@ -500,7 +646,17 @@ def pointcloud_geometry(
     outline_projected = [[to_pixel(point) for point in ring] for ring in outline_raw]
     hole_projected = [[to_pixel(point) for point in ring] for ring in hole_raw]
     nodes = [to_pixel(node) for node in structure.get("nodes") or []]
-    edges = [(int(edge[0]), int(edge[1])) for edge in structure.get("edges") or [] if len(edge) >= 2]
+    duplicate_indices = duplicate_artificial_edge_indices_2d(structure)
+    edges = [
+        ProjectedEdge(
+            int(edge[0]),
+            int(edge[1]),
+            artificial=is_artificial_edge(edge),
+            duplicate_2d=index in duplicate_indices,
+        )
+        for index, edge in enumerate(structure.get("edges") or [])
+        if len(edge) >= 2
+    ]
     return ProjectedGeometry(outline_projected, hole_projected, nodes, edges)
 
 
@@ -614,6 +770,20 @@ def read_elevation_grid(
     return rasterize_height_grid(x, y, z, bbox, resolution, reducer)
 
 
+def optional_elevation_grid(
+    city_root: Path,
+    bbox: tuple[float, float, float, float],
+    product: str,
+    resolution: float,
+    query_resolution: float,
+    reducer: str,
+) -> np.ndarray | None:
+    try:
+        return read_elevation_grid(city_root, bbox, product, resolution, query_resolution, reducer)
+    except SystemExit:
+        return None
+
+
 def resize_panel(image: Image.Image, max_panel_size: int) -> Image.Image:
     if max_panel_size <= 0:
         return image
@@ -637,15 +807,18 @@ def render_elevation_panels(
 ) -> list[Image.Image]:
     bbox = padded_bbox(xy_bbox_for_building(outline, structure), padding_m)
     dsm = read_elevation_grid(city_root, bbox, "surfaceclass", resolution, query_resolution, "max")
-    dtm = read_elevation_grid(city_root, bbox, "dtm", resolution, query_resolution, "mean")
-    ndsm = dsm - dtm
-    ndsm[~(np.isfinite(dsm) & np.isfinite(dtm))] = np.nan
     geometry = pointcloud_geometry(outline, structure, bbox, resolution)
-    panels = [
-        height_grid_to_image(dsm, "DSM surface", "m"),
-        height_grid_to_image(dtm, "DTM terrain", "m"),
-        height_grid_to_image(ndsm, "nDSM height", "m"),
-    ]
+    panels = [height_grid_to_image(dsm, "DSM surface", "m")]
+    dtm = optional_elevation_grid(city_root, bbox, "dtm", resolution, query_resolution, "mean")
+    if dtm is not None:
+        ndsm = dsm - dtm
+        ndsm[~(np.isfinite(dsm) & np.isfinite(dtm))] = np.nan
+        panels.extend(
+            [
+                height_grid_to_image(dtm, "DTM terrain", "m"),
+                height_grid_to_image(ndsm, "nDSM height", "m"),
+            ]
+        )
     for panel in panels:
         draw_geometry(panel, geometry, "both", None)
     return [resize_panel(panel.convert("RGB"), max_panel_size) for panel in panels]
@@ -662,7 +835,13 @@ def render_pointcloud(args: argparse.Namespace) -> Path:
     image = render_pointcloud_image(x, y, z, color, bbox, args.resolution)
     geometry = pointcloud_geometry(outline, structure, bbox, args.resolution)
     output = args.output or default_output_path(city_root.name, args.building_id, "pointcloud", args.product)
-    draw_geometry(image, geometry, args.overlay, f"{city_root.name} {args.building_id} {args.product}")
+    draw_geometry(
+        image,
+        geometry,
+        args.overlay,
+        f"{city_root.name} {args.building_id} {args.product}",
+        structure_edge_mode=args.structure_edge_mode,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output)
     print(output)
@@ -769,17 +948,40 @@ def resize_lod_inputs(
     return image.resize(new_size, resampling), scale_geometry(geometry, scale), scale_rings(plane_rings, scale)
 
 
-def flat_roof_z(outline: dict[str, Any]) -> float | None:
-    min_z = outline.get("min_z")
+def flat_roof_value(outline: dict[str, Any]) -> float | None:
     max_z = outline.get("max_z")
-    if min_z is not None and max_z is not None:
-        return (float(min_z) + float(max_z)) / 2.0
+    if max_z is not None:
+        return float(max_z)
     values: list[float] = []
     for ring in roof_plane_rings(outline):
         for point in ring:
-            if len(point) >= 3:
+            if len(point) >= 4:
+                values.append(float(point[3]))
+            elif len(point) >= 3:
                 values.append(float(point[2]))
-    return sum(values) / len(values) if values else None
+    return max(values) if values else None
+
+
+def load_relative_outline(city_root: Path, building_id: str) -> dict[str, Any] | None:
+    path = city_root / "relative_roof_outline.json"
+    if not path.is_file():
+        return None
+    relative_outlines = load_json(path)
+    value = relative_outlines.get(building_id)
+    return value if isinstance(value, dict) else None
+
+
+def lod1_subtitle(city_root: Path, building_id: str, absolute_outline: dict[str, Any]) -> str:
+    relative_outline = load_relative_outline(city_root, building_id)
+    if relative_outline is not None:
+        roof_height = flat_roof_value(relative_outline)
+        if roof_height is not None:
+            return f"single roof height {roof_height:.2f} m above ground ref"
+
+    absolute_elevation = flat_roof_value(absolute_outline)
+    if absolute_elevation is not None:
+        return f"single roof elevation {absolute_elevation:.2f} m"
+    return "single flat roof value"
 
 
 def draw_filled_rings(
@@ -815,10 +1017,28 @@ def draw_lod0_panel(image: Image.Image, geometry: ProjectedGeometry) -> None:
     draw_lod_label(image, "LOD0 footprint", "binary roof outline")
 
 
-def draw_lod1_panel(image: Image.Image, geometry: ProjectedGeometry, roof_z: float | None) -> None:
+def draw_lod05_panel(
+    image: Image.Image,
+    geometry: ProjectedGeometry,
+    plane_rings: list[list[tuple[float, float]]],
+) -> None:
+    rings = plane_rings or geometry.outline_rings
+    for ring in rings:
+        draw_filled_rings(image, [ring], LOD05_FILL, LOD05_STRUCTURE_COLOR)
+    draw_geometry(
+        image,
+        geometry,
+        "structure",
+        None,
+        structure_edge_mode="nonduplicate-2d",
+        structure_color=LOD05_STRUCTURE_COLOR,
+    )
+    draw_lod_label(image, "LOD0.5 roof graph", "2D; duplicate artificial hidden")
+
+
+def draw_lod1_panel(image: Image.Image, geometry: ProjectedGeometry, subtitle: str) -> None:
     draw_filled_rings(image, geometry.outline_rings, LOD1_FILL, (255, 170, 0))
     draw_geometry(image, geometry, "outline", None)
-    subtitle = f"single roof z {roof_z:.2f} m" if roof_z is not None else "single flat roof value"
     draw_lod_label(image, "LOD1 flat roof", subtitle)
 
 
@@ -831,8 +1051,8 @@ def draw_lod2_panel(
     for index, ring in enumerate(rings):
         color = LOD2_PLANE_COLORS[index % len(LOD2_PLANE_COLORS)]
         draw_filled_rings(image, [ring], color, (244, 162, 97))
-    draw_geometry(image, geometry, "both", None)
-    draw_lod_label(image, "LOD2 roof structure", "planes and 3D graph")
+    draw_geometry(image, geometry, "both", None, structure_edge_mode="all")
+    draw_lod_label(image, "LOD2 roof structure", "full 3D graph")
 
 
 def render_aerial_lod(args: argparse.Namespace) -> Path:
@@ -853,10 +1073,11 @@ def render_aerial_lod(args: argparse.Namespace) -> Path:
     translated_planes = translated_rings(plane_rings, left, top)
     base, translated, translated_planes = resize_lod_inputs(base, translated, translated_planes, args.max_panel_size)
 
-    panels = [base.copy(), base.copy(), base.copy()]
+    panels = [base.copy(), base.copy(), base.copy(), base.copy()]
     draw_lod0_panel(panels[0], translated)
-    draw_lod1_panel(panels[1], translated, flat_roof_z(outline))
-    draw_lod2_panel(panels[2], translated, translated_planes)
+    draw_lod05_panel(panels[1], translated, translated_planes)
+    draw_lod1_panel(panels[2], translated, lod1_subtitle(city_root, args.building_id, outline))
+    draw_lod2_panel(panels[3], translated, translated_planes)
     if args.include_elevation:
         panels.extend(
             render_elevation_panels(
@@ -912,14 +1133,33 @@ def render_elevation(args: argparse.Namespace) -> Path:
     canvas = Image.new("RGB", (width, height), (245, 245, 245))
     for index, panel in enumerate(panels):
         canvas.paste(panel, (index * (panels[0].width + gutter), 0))
-    output = args.output or default_output_path(city_root.name, args.building_id, "elevation", "dsm_dtm")
+    output = args.output or default_output_path(city_root.name, args.building_id, "elevation", "surfaceclass")
     output.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output)
     print(output)
     return output
 
 
-def draw_geometry(image: Image.Image, geometry: ProjectedGeometry, overlay: str, label: str | None) -> None:
+def edge_visible(edge: ProjectedEdge, structure_edge_mode: str) -> bool:
+    if structure_edge_mode == "all":
+        return True
+    if structure_edge_mode == "real":
+        return not edge.artificial
+    if structure_edge_mode == "artificial":
+        return edge.artificial
+    if structure_edge_mode == "nonduplicate-2d":
+        return not (edge.artificial and edge.duplicate_2d)
+    raise ValueError(f"Unknown structure_edge_mode: {structure_edge_mode}")
+
+
+def draw_geometry(
+    image: Image.Image,
+    geometry: ProjectedGeometry,
+    overlay: str,
+    label: str | None,
+    structure_edge_mode: str = "all",
+    structure_color: tuple[int, int, int] = STRUCTURE_COLOR,
+) -> None:
     draw = ImageDraw.Draw(image)
     line_width = max(2, round(min(image.size) / 180))
     if overlay in {"outline", "both"}:
@@ -930,11 +1170,18 @@ def draw_geometry(image: Image.Image, geometry: ProjectedGeometry, overlay: str,
             if len(ring) >= 2:
                 draw.line(ring + [ring[0]], fill=HOLE_COLOR, width=max(1, line_width - 1))
     if overlay in {"structure", "both"}:
-        for source, target in geometry.edges:
+        visible_node_indices: set[int] = set()
+        for edge in geometry.edges:
+            if not edge_visible(edge, structure_edge_mode):
+                continue
+            source, target = edge.source, edge.target
             if source < len(geometry.nodes) and target < len(geometry.nodes):
-                draw.line([geometry.nodes[source], geometry.nodes[target]], fill=STRUCTURE_COLOR, width=line_width)
+                draw.line([geometry.nodes[source], geometry.nodes[target]], fill=structure_color, width=line_width)
+                visible_node_indices.add(source)
+                visible_node_indices.add(target)
         radius = max(2, line_width)
-        for x, y in geometry.nodes:
+        for index in sorted(visible_node_indices):
+            x, y = geometry.nodes[index]
             draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=NODE_COLOR)
     if label:
         draw.rectangle((8, 8, min(image.width - 1, 18 + len(label) * 7), 30), fill=(0, 0, 0))
@@ -949,6 +1196,7 @@ def render_overlay(
     min_size: int,
     overlay: str,
     label: str | None = None,
+    structure_edge_mode: str = "all",
 ) -> Path:
     with Image.open(image_path) as source:
         bbox = combined_bbox(geometry, overlay)
@@ -956,7 +1204,13 @@ def render_overlay(
             raise SystemExit("No projected geometry available for the requested overlay")
         left, top, right, bottom = crop_bounds(bbox, source.width, source.height, padding, min_size)
         cropped = source.crop((left, top, right, bottom)).convert("RGB")
-    draw_geometry(cropped, translated_geometry(geometry, left, top), overlay, label)
+    draw_geometry(
+        cropped,
+        translated_geometry(geometry, left, top),
+        overlay,
+        label,
+        structure_edge_mode=structure_edge_mode,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     cropped.save(output)
     print(output)
@@ -969,7 +1223,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=dataset_root_from_script(),
-        help="Dataset root containing city folders. Defaults to the parent of this script.",
+        help="Dataset root containing city folders. Defaults to ./dataset when present, otherwise the parent of this script.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -984,6 +1238,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override settings.json pixel_size_mm for aerial camera projection.",
     )
     aerial.add_argument("--overlay", choices=("outline", "structure", "both"), default="both")
+    aerial.add_argument(
+        "--structure-edge-mode",
+        choices=("all", "real", "artificial", "nonduplicate-2d"),
+        default="all",
+        help="Structure edges to draw. nonduplicate-2d hides artificial edges that overlap real edges after dropping z.",
+    )
     aerial.add_argument("--padding", type=int, default=160)
     aerial.add_argument("--min-size", type=int, default=0, help="Minimum output crop width/height in pixels.")
     aerial.add_argument("--output", type=Path)
@@ -993,7 +1253,7 @@ def build_parser() -> argparse.ArgumentParser:
     aerial_lod = subparsers.add_parser(
         "aerial-lod",
         aliases=("lod",),
-        help="Render LOD0/LOD1/LOD2 side by side on an aerial COG crop.",
+        help="Render LOD0/LOD0.5/LOD1/LOD2 side by side on an aerial COG crop.",
     )
     aerial_lod.add_argument("city", help="City folder name, prefix, or path.")
     aerial_lod.add_argument("building_id", help="Building id from roof_outline.json.")
@@ -1015,7 +1275,7 @@ def build_parser() -> argparse.ArgumentParser:
     aerial_lod.add_argument(
         "--include-elevation",
         action="store_true",
-        help="Append DSM, DTM, and nDSM height-map panels from released COPC products.",
+        help="Append available point-cloud height-map panels; DTM/nDSM are added only when optional DTM tiles exist.",
     )
     aerial_lod.add_argument(
         "--elevation-padding-m",
@@ -1040,7 +1300,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     elevation = subparsers.add_parser(
         "elevation",
-        help="Render DSM, DTM, and nDSM height-map panels from released COPC products.",
+        help="Render available point-cloud height-map panels for a building crop.",
     )
     elevation.add_argument("city", help="City folder name, prefix, or path.")
     elevation.add_argument("building_id", help="Building id from roof_outline.json.")
@@ -1070,10 +1330,16 @@ def build_parser() -> argparse.ArgumentParser:
     pointcloud.add_argument("building_id", help="Building id from roof_outline.json.")
     pointcloud.add_argument("--overlay", choices=("outline", "structure", "both"), default="both")
     pointcloud.add_argument(
+        "--structure-edge-mode",
+        choices=("all", "real", "artificial", "nonduplicate-2d"),
+        default="all",
+        help="Structure edges to draw. nonduplicate-2d hides artificial edges that overlap real edges after dropping z.",
+    )
+    pointcloud.add_argument(
         "--product",
         choices=("surfaceclass", "dtm"),
         default="surfaceclass",
-        help="Released point-cloud product to render.",
+        help="Point-cloud product to render; dtm is only available for legacy/local folders.",
     )
     pointcloud.add_argument("--padding-m", type=float, default=20.0, help="Crop padding in source CRS meters.")
     pointcloud.add_argument("--resolution", type=float, default=0.25, help="Output meters per pixel.")

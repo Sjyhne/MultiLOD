@@ -17,25 +17,28 @@ python tools/multilod_dataset.py list --with-buildings
 ## Aerial Overlay
 
 ```bash
-python tools/multilod_project.py aerial bergen 290787 --output /tmp/bergen_290787_aerial.png
+python tools/multilod_project.py aerial bergen 1031273 --output /tmp/bergen_1031273_aerial.png
 ```
 
 ## Aerial LOD Comparison
 
 ```bash
-python tools/multilod_project.py aerial-lod bergen 290787 --output /tmp/bergen_290787_aerial_lod.png
+python tools/multilod_project.py aerial-lod bergen 1031273 --output /tmp/bergen_1031273_aerial_lod.png
 ```
 
-## DSM/DTM Elevation Panels
+## Optional Elevation Panels
+
+These examples require local elevation helper products in addition to the core
+vector release.
 
 ```bash
-python tools/multilod_project.py elevation bergen 290787 --output /tmp/bergen_290787_elevation.png
+python tools/multilod_project.py elevation bergen 1031273 --output /tmp/bergen_1031273_elevation.png
 ```
 
 ## Aerial LOD + Elevation
 
 ```bash
-python tools/multilod_project.py aerial-lod bergen 290787 --include-elevation --output /tmp/bergen_290787_lod_elevation.png
+python tools/multilod_project.py aerial-lod bergen 1031273 --include-elevation --output /tmp/bergen_1031273_lod_elevation.png
 ```
 
 ## Release Manifest

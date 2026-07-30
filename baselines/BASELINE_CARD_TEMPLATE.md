@@ -14,8 +14,8 @@ result.
 ## Method
 
 - Family/architecture:
-- Inputs used (modalities): aerial COG / surfaceclass COPC / DTM COPC / roof
-  JSON.
+- Inputs used (modalities): aerial COG / surfaceclass COPC / optional DTM COPC /
+  roof JSON.
 - Key design choices:
 - Reference (paper, repo, or original code):
 

@@ -1,9 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Moved the full city dataset payload under `dataset/` and kept Git focused on
+  documentation, tooling, and release metadata.
+- Updated the current release contract so surface-class DSM COPC tiles are
+  required, while legacy DTM tiles are optional local products.
+- Added FKB 5.0 group mapping, closed roof-face validation, OpenPointClass
+  relative-height provenance, and LOD0/LOD0.5/LOD1/LOD2 task clarifications.
+- Added acquisition metadata exports and a generated LOD progression figure.
+
 ## 0.1.1 - 2026-05-06
 
 - Removed classified DSM folders from the release root and updated validation
-  to require surfaceclass DSM and DTM products only.
+  around the then-current surfaceclass DSM and DTM products.
 - Removed image-matched point-cloud folders from the release root so all cities
   expose the same point-cloud modalities.
 - Enlarged Sentinel-2 visualization crops and added random covered-building

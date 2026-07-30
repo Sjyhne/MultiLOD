@@ -29,10 +29,39 @@ def _xy(point) -> tuple[float, float]:
     return float(point[0]), float(point[1])
 
 
-def _normalize_edges(edges) -> set[frozenset]:
-    """Edges as a set of undirected ``frozenset({i, j})``; drop self-loops."""
+def _include_edge(edge, edge_filter: str) -> bool:
+    if edge_filter == "all":
+        return True
+    if edge_filter != "real":
+        raise ValueError(f"Unknown edge_filter: {edge_filter}")
+    if len(edge) < 3 or not isinstance(edge[2], dict):
+        return True
+    attributes = edge[2]
+    segment_kind = attributes.get("segment_kind")
+    component_type = attributes.get("component_type")
+    if segment_kind == "artificial":
+        return False
+    if isinstance(component_type, str) and component_type.startswith("artificial"):
+        return False
+    return True
+
+
+def _normalize_edges(edges, edge_filter: str = "real") -> set[frozenset]:
+    """Edges as undirected ``frozenset({i, j})`` values; ignore attributes.
+
+    Dataset edges are stored as ``[source_index, target_index, attributes]``.
+    Predicted edges may use the shorter ``[source_index, target_index]`` form.
+    By default, synthetic closure/support edges are filtered out because the
+    image-space LOD0.5 benchmark asks whether visible/source roof edges were
+    detected. Use ``edge_filter="all"`` when closed-face topology is the target.
+    """
     out: set[frozenset] = set()
-    for a, b in edges:
+    for edge in edges:
+        if len(edge) < 2:
+            continue
+        if not _include_edge(edge, edge_filter):
+            continue
+        a, b = edge[0], edge[1]
         if int(a) != int(b):
             out.add(frozenset((int(a), int(b))))
     return out
@@ -91,15 +120,15 @@ def node_detection(pred_nodes, gt_nodes, dist_thresh: float) -> dict:
     return result
 
 
-def edge_detection(pred_edges, gt_edges, matches) -> dict:
+def edge_detection(pred_edges, gt_edges, matches, edge_filter: str = "real") -> dict:
     """Edge-detection precision/recall/F1, scored through the node matching.
 
     A predicted edge is correct only if both endpoints matched ground-truth
     nodes and the resulting ground-truth pair is a real ground-truth edge.
     """
     pred_to_gt = {p: g for p, g in matches}
-    gt_edge_set = _normalize_edges(gt_edges)
-    pred_edge_set = _normalize_edges(pred_edges)
+    gt_edge_set = _normalize_edges(gt_edges, edge_filter=edge_filter)
+    pred_edge_set = _normalize_edges(pred_edges, edge_filter=edge_filter)
 
     tp_gt_edges: set[frozenset] = set()
     fp = 0
@@ -123,6 +152,7 @@ def roof_graph_metrics(
     gt_nodes,
     gt_edges,
     dist_thresh: float = DEFAULT_NODE_DIST_THRESH_PX,
+    edge_filter: str = "real",
 ) -> dict:
     """Combined node + edge detection for one building (depth ignored).
 
@@ -132,7 +162,7 @@ def roof_graph_metrics(
     """
     matches, _ = match_nodes(pred_nodes, gt_nodes, dist_thresh)
     nodes = node_detection(pred_nodes, gt_nodes, dist_thresh)
-    edges = edge_detection(pred_edges, gt_edges, matches)
+    edges = edge_detection(pred_edges, gt_edges, matches, edge_filter=edge_filter)
     return {
         "node_precision": nodes["precision"],
         "node_recall": nodes["recall"],
@@ -141,6 +171,7 @@ def roof_graph_metrics(
         "edge_recall": edges["recall"],
         "edge_f1": edges["f1"],
         "dist_thresh": dist_thresh,
+        "edge_filter": edge_filter,
     }
 
 

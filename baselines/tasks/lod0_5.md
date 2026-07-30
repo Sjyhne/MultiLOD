@@ -18,7 +18,9 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 
 Same source product as LOD2, with heights dropped:
 
-- `relative_roof_structure.json` nodes `[[x, y]]` (z dropped) and edges `[[i, j]]`.
+- `roof_outline.json` roof-plane polygons, using the `(x, y)` components only.
+- `relative_roof_structure.json` nodes `[[x, y]]` (z dropped) and edges
+  `[[source_index, target_index, attributes]]`.
 
 The outline footprint and roof planes are already encoded in the structure graph.
 
@@ -38,6 +40,9 @@ to `image_size` (default 256, HEAT-aligned); see `baselines/common/projection.py
   matching [HEAT](https://github.com/woodfrog/heat) outdoor). An edge is correct
   only if both endpoints matched and the resulting ground-truth pair is a real
   ground-truth edge.
+- By default, edge metrics use `edge_filter="real"`: source FKB roof edges are
+  scored, while synthetic `segment_kind == "artificial"` closure/support edges
+  are excluded from the image-detection target.
 - Per building, aggregated (mean) over the split, aligned by `building_id`.
 - Shared frozen split `splits/multilod__val.json` for evaluation.
 - Implemented by `roof_graph_metrics` in `baselines/common/metrics.py`; the same

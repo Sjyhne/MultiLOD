@@ -1,6 +1,7 @@
 # Manifest
 
-Generate the release manifest from the dataset root:
+Generate the release manifest from the repository root. The tooling scans
+`./dataset` when that directory contains city folders:
 
 ```bash
 python tools/multilod_dataset.py manifest --output MANIFEST.csv
@@ -21,4 +22,3 @@ python tools/multilod_dataset.py manifest --hash --output MANIFEST.sha256.csv
 ```
 
 Hashing reads every file and can take much longer than the default manifest.
-

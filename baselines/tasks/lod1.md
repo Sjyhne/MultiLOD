@@ -15,10 +15,15 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 ## Targets
 
 - Footprint ring from `roof_outline.json` `exterior` `(x, y)`.
-- A single representative roof height per building derived from the `roof_z`
-  values in `roof_outline.json` (define the reduction -- e.g., median or
-  eaves/ridge convention -- in `baselines/common/metrics.py`).
-- Ground reference from `dtm_ground_interpolated/` or the `ground_z` channel.
+- A single upper roof height above the OpenPointClass-derived ground reference,
+  derived from `relative_roof_outline.json` when available.
+- Use `max_z` from the relative roof outline as the LOD1 block height. If
+  `max_z` is unavailable, use the maximum relative roof value from the roof
+  vertices. This keeps the flat block at the highest roof surface instead of
+  cutting through curved or sloped roof geometry.
+- If a building is missing from the relative-height layer, exclude it from
+  LOD1 height evaluation or report it separately; do not treat absolute CRS
+  elevation as building height.
 
 ## Evaluation protocol
 
