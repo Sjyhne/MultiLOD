@@ -10,15 +10,10 @@ __pycache__/
 .claude/
 **/.claude/
 
-# Large dataset payload. Keep the Git repo for docs, metadata, manifests, and
-# tooling; host these binary artifacts in a dataset repository/object store.
-/bergen_tt14544/
-/kristiansand_fg14619/
-/rana_tt14443/
-/sandvika_fg14588/
-/stavanger_fg14579/
-/tromso_fg14601/
-/trondheim_tt14313/
+# Dataset payload. Keep the Git repo for docs, metadata, manifests, and
+# tooling; the full dataset (per-city geometry + heavy binaries) lives in
+# /dataset/ as a plain local mirror and is hosted externally.
+/dataset/
 *.copc.laz
 *.laz
 *.las

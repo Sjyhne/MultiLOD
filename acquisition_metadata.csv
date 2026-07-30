@@ -1,0 +1,8 @@
+city,project_id,acquisition_year,acquisition_date,gsd_m,crs
+bergen_tt14544,TT-14544,2022,2022-05-19,0.05,EPSG:25832
+kristiansand_fg14619,FG-14619,2024,,0.07,EPSG:25832
+rana_tt14443,TT-14443,2019,,0.1,EPSG:25833
+sandvika_fg14588,FG-14588,2023,,0.1,EPSG:25832
+stavanger_fg14579,FG-14579,2023,,0.05,EPSG:25832
+tromso_fg14601,FG-14601,2023,,0.06,EPSG:25833
+trondheim_tt14313,TT-14313,2017,,0.25,EPSG:25832

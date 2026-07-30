@@ -12,7 +12,11 @@ Any subset of (record the subset used in the baseline `card.md`):
 
 - Aerial COG imagery (`<city>/cog/*.tif`) + camera metadata (`settings.json`).
 - Surface-class point cloud (`<city>/dsm_<N>_surfaceclass/*.copc.laz`).
-- Ground/terrain point cloud (`<city>/dtm_ground_interpolated/*.copc.laz`).
+- Relative-height roof vectors, where the task variant allows roof geometry
+  supervision.
+- Optional legacy/local ground terrain tiles
+  (`<city>/dtm_ground_interpolated/*.copc.laz`) when present; they are not part
+  of the current core release contract.
 
 ## Targets
 

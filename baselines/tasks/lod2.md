@@ -13,7 +13,8 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 
 ## Targets
 
-- `roof_structure.json`: nodes `[[x, y, z]]` and edges `[[i, j]]`.
+- `roof_structure.json`: nodes `[[x, y, z]]` and edges
+  `[[source_index, target_index, attributes]]`.
 - `roof_outline.json`: roof-plane polygons.
 
 Coordinates are in the city acquisition CRS (`settings.json`
@@ -25,6 +26,10 @@ Coordinates are in the city acquisition CRS (`settings.json`
   `roof_graph_metrics`), then height error scored on the matched nodes via
   `node_z_error`. Node matching is done in 2D so depth is graded only where the
   graph was actually recovered.
+- The primary graph metric should use `edge_filter="real"` for consistency with
+  LOD0.5. If closed-face topology is evaluated, report a separate all-edge
+  score using `edge_filter="all"` because that includes synthetic
+  closure/support edges.
 - Per building, aggregated (mean) over the split, aligned by `building_id`.
 - Shared frozen split `splits/multilod__test.json`. Do not tune on test.
 - Both functions live in `baselines/common/metrics.py`.

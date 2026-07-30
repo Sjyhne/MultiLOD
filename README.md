@@ -32,12 +32,27 @@ Each city folder contains:
 
 - `settings.json`: camera metadata for the aerial images.
 - `roof_outline.json`: building roof outline polygons.
-- `roof_structure.json`: 3D roof graph geometry.
+- `roof_structure.json`: 3D roof graph geometry with closed face rings.
+- `fkb50_group_mapping.json`: mapping from released graph id to original FKB
+  building id(s).
 - `cog/`: aerial Cloud Optimized GeoTIFFs.
 - `dsm_<N>_surfaceclass/`: surface-class COPC LAZ point-cloud tiles.
-- `dtm_ground_interpolated/`: corresponding ground/DTM COPC LAZ tiles.
 
-Each city also includes relative-height roof files.
+Each city also includes OpenPointClass-derived relative-height roof files and a
+per-building ground-reference manifest.
+
+## Benchmark Levels
+
+The benchmark tasks cover four target abstractions:
+
+- `LOD0`: binary roof footprint.
+- `LOD0.5`: detailed roof-plane polygons and roof-structure graph in 2D, with
+  all z values dropped.
+- `LOD1`: footprint extruded to a single representative roof height.
+- `LOD2`: full 3D roof planes and roof-structure graph.
+
+The task contracts live under `baselines/tasks/`; all four tasks share the same
+frozen building splits in `baselines/splits/`.
 
 ## Minimal Tooling
 
@@ -97,29 +112,31 @@ needed.
 Create a cropped overlay of one building on the best matching aerial image:
 
 ```bash
-python tools/multilod_project.py aerial bergen 191158 --output /tmp/bergen_191158_aerial.png
+python tools/multilod_project.py aerial bergen 1031273 --output /tmp/bergen_1031273_aerial.png
 ```
 
 Create a side-by-side aerial LOD visualization:
 
 ```bash
-python tools/multilod_project.py aerial-lod bergen 191158 --output /tmp/bergen_191158_aerial_lod.png
+python tools/multilod_project.py aerial-lod bergen 1031273 --output /tmp/bergen_1031273_aerial_lod.png
 ```
 
-The LOD panels use the same aerial crop: LOD0 shows the binary footprint, LOD1
-shows a flat single-height roof footprint, and LOD2 shows roof planes and the
-3D roof-structure graph.
+The aerial LOD helper uses the same crop for four compact panels: LOD0 shows
+the binary footprint, LOD0.5 shows detailed 2D roof geometry with duplicate
+artificial edges hidden, LOD1 shows a flat single-height roof footprint, and
+LOD2 shows roof planes and the full 3D roof-structure graph.
 
-Create DSM, DTM, and nDSM height-map panels from the released COPC products:
+Create DSM height-map panels from the released COPC products:
 
 ```bash
-python tools/multilod_project.py elevation bergen 191158 --output /tmp/bergen_191158_elevation.png
+python tools/multilod_project.py elevation bergen 1031273 --output /tmp/bergen_1031273_elevation.png
 ```
 
-Append those elevation panels to the aerial LOD comparison:
+Append those elevation panels to the aerial LOD comparison when the optional
+elevation helper inputs are available:
 
 ```bash
-python tools/multilod_project.py aerial-lod bergen 191158 --include-elevation --output /tmp/bergen_191158_lod_elevation.png
+python tools/multilod_project.py aerial-lod bergen 1031273 --include-elevation --output /tmp/bergen_1031273_lod_elevation.png
 ```
 
 Useful options:
@@ -128,14 +145,12 @@ Useful options:
 - `--image <id-or-file>` to choose a specific aerial image id.
 - `--pixel-size-mm` in `aerial` mode to override the city-specific fallback
   camera pixel size from `raw_to_map/config.py`.
-- `--resolution` in `elevation` mode controls meters per pixel for DSM, DTM,
-  and nDSM height maps.
+- `--resolution` in `elevation` mode controls meters per pixel for available
+  elevation/point-cloud panels.
 
 The projection helper depends on Pillow and numpy for aerial overlays. Point
-cloud overlays additionally require laspy with COPC support. The existing
-`inpho_path` values in
-`settings.json` are provenance paths and may point to source media that is no
-longer mounted; the helper only uses metadata present in the dataset folder.
+cloud overlays additionally require laspy with COPC support. The helper uses
+only metadata present in the dataset folder.
 Aerial mode uses the absolute `roof_outline.json` and `roof_structure.json`.
 
 ## Expected City Folder Contract
@@ -145,10 +160,13 @@ A complete city folder should have:
 1. `settings.json`, `roof_outline.json`, and `roof_structure.json`.
 2. `cog/` with aerial `.tif` files.
 3. One `dsm_<N>_surfaceclass/` folder with `.copc.laz` tiles.
-4. A matching `dtm_ground_interpolated/` folder.
-5. Matching building ids in `roof_outline.json` and `roof_structure.json`.
+4. Matching building ids in `roof_outline.json` and `roof_structure.json`.
+5. Valid `faces` edge rings in `roof_structure.json`.
+6. `relative_roof_outline.json` and `relative_roof_structure.json` as a valid
+   subset of the absolute vector files.
 
-The validator checks this structure and compares normalized COPC tile ids across
-surfaceclass and DTM products.
+The validator checks this structure, validates roof-face topology, checks group
+mappings and relative-height metadata, and validates optional DTM tile
+alignment only when a `dtm_ground_interpolated/` folder is present.
 
 See `docs/release.md` for the Git/data-hosting split and release checklist.

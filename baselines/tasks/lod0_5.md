@@ -19,7 +19,8 @@ Same permitted modalities as the other LOD tasks (see `tasks/lod0.md`).
 Same source products as LOD2, with heights dropped:
 
 - `roof_outline.json` roof-plane polygons, using the `(x, y)` components only.
-- `roof_structure.json` nodes `[[x, y]]` (z dropped) and edges `[[i, j]]`.
+- `roof_structure.json` nodes `[[x, y]]` (z dropped) and edges
+  `[[source_index, target_index, attributes]]`.
 
 Coordinates are in the city acquisition CRS (`settings.json`
 `AP_coordinate_system`); see `docs/schema.md`.
@@ -31,6 +32,9 @@ Coordinates are in the city acquisition CRS (`settings.json`
 - Nodes are matched greedily one-to-one within `dist_thresh` (2D). An edge is
   correct only if both endpoints matched and the resulting ground-truth pair is
   a real ground-truth edge.
+- By default, edge metrics use `edge_filter="real"`: source FKB roof edges are
+  scored, while synthetic `segment_kind == "artificial"` closure/support edges
+  are excluded from the image-detection target.
 - Per building, aggregated (mean) over the split, aligned by `building_id`.
 - Shared frozen split `splits/multilod__test.json`. Do not tune on test.
 - Implemented by `roof_graph_metrics` in `baselines/common/metrics.py`; the same

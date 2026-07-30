@@ -7,6 +7,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import re
 import sys
 from dataclasses import asdict, dataclass
@@ -34,6 +35,9 @@ class CitySummary:
     dtm_ground_interpolated_copc_laz: int
     roof_outline_buildings: int | None = None
     roof_structure_buildings: int | None = None
+    roof_structure_faces: int | None = None
+    relative_roof_outline_buildings: int | None = None
+    relative_roof_structure_buildings: int | None = None
 
 
 @dataclass
@@ -44,8 +48,24 @@ class AuditIssue:
     issue: str
 
 
+def contains_city_dirs(root: Path) -> bool:
+    if not root.is_dir():
+        return False
+    for path in root.iterdir():
+        if path.is_dir() and (
+            all((path / name).is_file() for name in CITY_REQUIRED_FILES)
+            or bool(CITY_DIR_RE.match(path.name))
+        ):
+            return True
+    return False
+
+
 def dataset_root_from_script() -> Path:
-    return Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[1]
+    nested_dataset_root = repo_root / "dataset"
+    if contains_city_dirs(nested_dataset_root):
+        return nested_dataset_root
+    return repo_root
 
 
 def looks_like_city_dir(path: Path) -> bool:
@@ -79,6 +99,20 @@ def count_json_object_keys(path: Path) -> int | None:
     if not isinstance(value, dict):
         raise ValueError(f"Expected JSON object in {path}")
     return len(value)
+
+
+def load_json_object(path: Path) -> dict[str, Any]:
+    value = load_json(path)
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return value
+
+
+def count_structure_faces(path: Path) -> int | None:
+    if not path.is_file():
+        return None
+    structures = load_json_object(path)
+    return sum(len(structure.get("faces") or []) for structure in structures.values() if isinstance(structure, dict))
 
 
 def load_json(path: Path) -> Any:
@@ -153,6 +187,9 @@ def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySumm
     if include_buildings:
         outline_count = count_json_object_keys(city_root / "roof_outline.json")
         structure_count = count_json_object_keys(city_root / "roof_structure.json")
+    structure_faces = count_structure_faces(city_root / "roof_structure.json") if include_buildings else None
+    relative_outline_count = count_json_object_keys(city_root / "relative_roof_outline.json") if include_buildings and (city_root / "relative_roof_outline.json").is_file() else None
+    relative_structure_count = count_json_object_keys(city_root / "relative_roof_structure.json") if include_buildings and (city_root / "relative_roof_structure.json").is_file() else None
 
     return CitySummary(
         city=city_root.name,
@@ -166,7 +203,210 @@ def summarize_city(city_root: Path, include_buildings: bool = False) -> CitySumm
         dtm_ground_interpolated_copc_laz=count_files(dtm_dir, (".copc.laz",)),
         roof_outline_buildings=outline_count,
         roof_structure_buildings=structure_count,
+        roof_structure_faces=structure_faces,
+        relative_roof_outline_buildings=relative_outline_count,
+        relative_roof_structure_buildings=relative_structure_count,
     )
+
+
+def finite_xyz(node: Any) -> bool:
+    if not isinstance(node, list) or len(node) < 3:
+        return False
+    return all(isinstance(value, (int, float)) and math.isfinite(float(value)) for value in node[:3])
+
+
+def validate_structure_topology(path: Path, label: str) -> list[str]:
+    if not path.is_file():
+        return []
+    structures = load_json_object(path)
+    counters = {
+        "missing_nodes": 0,
+        "missing_edges": 0,
+        "missing_faces": 0,
+        "invalid_nodes": 0,
+        "invalid_edges": 0,
+        "duplicate_edge_ids": 0,
+        "short_face_rings": 0,
+        "repeated_face_edges": 0,
+        "unknown_face_edges": 0,
+        "disconnected_face_rings": 0,
+        "degenerate_face_rings": 0,
+        "nonmanifold_edges": 0,
+        "negative_relative_z": 0,
+        "missing_relative_reference": 0,
+    }
+    total_faces = 0
+
+    for building_id, structure in structures.items():
+        if not isinstance(structure, dict):
+            counters["missing_nodes"] += 1
+            continue
+        nodes = structure.get("nodes") or []
+        edges = structure.get("edges") or []
+        faces = structure.get("faces") or []
+        if not nodes:
+            counters["missing_nodes"] += 1
+        if not edges:
+            counters["missing_edges"] += 1
+        if not faces:
+            counters["missing_faces"] += 1
+        if label.startswith("relative"):
+            if any(finite_xyz(node) and float(node[2]) < -0.001 for node in nodes):
+                counters["negative_relative_z"] += 1
+            if structure.get("ground_reference_z") is None or not structure.get("height_reference"):
+                counters["missing_relative_reference"] += 1
+
+        invalid_node = any(not finite_xyz(node) for node in nodes)
+        if invalid_node:
+            counters["invalid_nodes"] += 1
+
+        edge_by_id: dict[int, tuple[int, int]] = {}
+        edge_ref_counts: dict[int, int] = {}
+        invalid_edge = False
+        duplicate_edge_id = False
+        for fallback_id, edge in enumerate(edges):
+            if not isinstance(edge, list) or len(edge) < 3 or not isinstance(edge[2], dict):
+                invalid_edge = True
+                continue
+            source, target, attrs = edge[0], edge[1], edge[2]
+            if not isinstance(source, int) or not isinstance(target, int) or source < 0 or target < 0 or source >= len(nodes) or target >= len(nodes):
+                invalid_edge = True
+                continue
+            edge_id = int(attrs.get("edge_id", fallback_id))
+            if edge_id in edge_by_id:
+                duplicate_edge_id = True
+            edge_by_id[edge_id] = (source, target)
+            edge_ref_counts[edge_id] = 0
+            if int(attrs.get("n_face_refs", len(attrs.get("face_refs") or [])) or 0) > 2:
+                counters["nonmanifold_edges"] += 1
+        if invalid_edge:
+            counters["invalid_edges"] += 1
+        if duplicate_edge_id:
+            counters["duplicate_edge_ids"] += 1
+
+        for face in faces:
+            total_faces += 1
+            edge_refs = face.get("edge_refs") if isinstance(face, dict) else None
+            if not edge_refs or len(edge_refs) < 3:
+                counters["short_face_rings"] += 1
+                continue
+
+            edge_ids = [int(ref.get("edge_id", -1)) for ref in edge_refs if isinstance(ref, dict)]
+            if len(edge_ids) != len(edge_refs) or any(edge_id not in edge_by_id for edge_id in edge_ids):
+                counters["unknown_face_edges"] += 1
+                continue
+            if len(set(edge_ids)) != len(edge_ids):
+                counters["repeated_face_edges"] += 1
+
+            oriented: list[tuple[int, int]] = []
+            for ref in edge_refs:
+                source, target = edge_by_id[int(ref["edge_id"])]
+                if ref.get("reversed"):
+                    source, target = target, source
+                oriented.append((source, target))
+                edge_ref_counts[int(ref["edge_id"])] += 1
+
+            if any(oriented[index][1] != oriented[(index + 1) % len(oriented)][0] for index in range(len(oriented))):
+                counters["disconnected_face_rings"] += 1
+            ring_nodes = [source for source, _target in oriented]
+            if len(set(ring_nodes)) < 3:
+                counters["degenerate_face_rings"] += 1
+
+        counters["nonmanifold_edges"] += sum(1 for count in edge_ref_counts.values() if count > 2)
+
+    issues = []
+    if not structures:
+        issues.append(f"{label}: no buildings")
+    if total_faces == 0:
+        issues.append(f"{label}: no face rings")
+    for key, value in counters.items():
+        if value:
+            issues.append(f"{label}: {value} {key}")
+    return issues
+
+
+def validate_group_mapping(city_root: Path, structure_keys: set[str]) -> list[str]:
+    path = city_root / "fkb50_group_mapping.json"
+    if not path.is_file():
+        return ["missing file: fkb50_group_mapping.json"]
+    mapping = load_json_object(path)
+    mapping_keys = set(mapping)
+    issues = []
+    if mapping_keys != structure_keys:
+        issues.append(
+            "fkb50_group_mapping key mismatch: "
+            f"mapping_only={len(mapping_keys - structure_keys)}, structure_only={len(structure_keys - mapping_keys)}"
+        )
+    missing_source_ids = sum(1 for record in mapping.values() if not isinstance(record, dict) or not record.get("source_building_ids"))
+    if missing_source_ids:
+        issues.append(f"fkb50_group_mapping: {missing_source_ids} records missing source_building_ids")
+    return issues
+
+
+def validate_relative_products(city_root: Path, absolute_keys: set[str]) -> list[str]:
+    issues = []
+    outline_path = city_root / "relative_roof_outline.json"
+    structure_path = city_root / "relative_roof_structure.json"
+    manifest_path = city_root / "relative_ground_reference_manifest.csv"
+    metadata_path = city_root / "relative_metadata.json"
+
+    if not outline_path.is_file() and not structure_path.is_file():
+        return issues
+    if not outline_path.is_file():
+        issues.append("missing file: relative_roof_outline.json")
+        return issues
+    if not structure_path.is_file():
+        issues.append("missing file: relative_roof_structure.json")
+        return issues
+    if not manifest_path.is_file():
+        issues.append("missing file: relative_ground_reference_manifest.csv")
+    if not metadata_path.is_file():
+        issues.append("missing file: relative_metadata.json")
+
+    relative_outline = load_json_object(outline_path)
+    relative_structure = load_json_object(structure_path)
+    outline_keys = set(relative_outline)
+    structure_keys = set(relative_structure)
+    if outline_keys != structure_keys:
+        issues.append(
+            "relative building mismatch: "
+            f"outline_only={len(outline_keys - structure_keys)}, structure_only={len(structure_keys - outline_keys)}"
+        )
+    relative_keys = outline_keys | structure_keys
+    if not relative_keys <= absolute_keys:
+        issues.append(f"relative keys not in absolute vectors: {len(relative_keys - absolute_keys)}")
+
+    if metadata_path.is_file():
+        metadata = load_json(metadata_path)
+        city_root_value = metadata.get("city_root")
+        if city_root_value and Path(city_root_value).is_absolute():
+            issues.append("non-portable relative_metadata city_root path")
+        if city_root_value and city_root_value != city_root.name:
+            issues.append(f"relative_metadata city_root mismatch: {city_root_value}")
+        if not metadata.get("method"):
+            issues.append("relative_metadata missing method")
+        dtm_dir_value = metadata.get("dtm_dir")
+        if dtm_dir_value and Path(dtm_dir_value).is_absolute():
+            issues.append("non-portable relative_metadata dtm_dir path")
+
+    issues.extend(validate_structure_topology(structure_path, "relative_roof_structure"))
+    return issues
+
+
+def validate_portable_fkb50_manifest(city_root: Path) -> list[str]:
+    path = city_root / "fkb50_export_manifest.json"
+    if not path.is_file():
+        return ["missing file: fkb50_export_manifest.json"]
+    manifest = load_json(path)
+    issues = []
+    for key in ("source",):
+        value = manifest.get(key)
+        if value and Path(value).is_absolute():
+            issues.append(f"non-portable fkb50_export_manifest {key} path")
+    for key, value in (manifest.get("outputs") or {}).items():
+        if value and Path(value).is_absolute():
+            issues.append(f"non-portable fkb50_export_manifest output path: {key}")
+    return issues
 
 
 def validate_city(city_root: Path, check_tiles: bool = True) -> list[str]:
@@ -183,10 +423,8 @@ def validate_city(city_root: Path, check_tiles: bool = True) -> list[str]:
 
     if surfaceclass_dir is None:
         issues.append("missing directory: dsm_<N>_surfaceclass/")
-    if not dtm_dir.is_dir():
-        issues.append("missing directory: dtm_ground_interpolated/")
 
-    if not check_tiles or surfaceclass_dir is None or not dtm_dir.is_dir():
+    if not check_tiles or surfaceclass_dir is None:
         return issues
 
     relative_metadata = city_root / "relative_metadata.json"
@@ -206,19 +444,39 @@ def validate_city(city_root: Path, check_tiles: bool = True) -> list[str]:
             issues.append(f"relative_metadata dtm_dir mismatch: {dtm_dir_value}")
 
     surface_tiles = laz_tile_ids(surfaceclass_dir)
-    dtm_tiles = laz_tile_ids(dtm_dir, trailing_tags=("_ground",))
 
-    if surface_tiles != dtm_tiles:
+    if dtm_dir.is_dir():
+        dtm_tiles = laz_tile_ids(dtm_dir, trailing_tags=("_ground",))
+    else:
+        dtm_tiles = set()
+
+    if dtm_dir.is_dir() and surface_tiles != dtm_tiles:
         issues.append(
             "tile mismatch: surfaceclass vs dtm_ground_interpolated "
             f"(surfaceclass_only={len(surface_tiles - dtm_tiles)}, "
             f"dtm_only={len(dtm_tiles - surface_tiles)})"
         )
 
-    outline_count = count_json_object_keys(city_root / "roof_outline.json")
-    structure_count = count_json_object_keys(city_root / "roof_structure.json")
+    outline_path = city_root / "roof_outline.json"
+    structure_path = city_root / "roof_structure.json"
+    outline_count = count_json_object_keys(outline_path)
+    structure_count = count_json_object_keys(structure_path)
     if outline_count != structure_count:
         issues.append(f"building mismatch: roof_outline={outline_count}, roof_structure={structure_count}")
+    if outline_path.is_file() and structure_path.is_file():
+        outline = load_json_object(outline_path)
+        structure = load_json_object(structure_path)
+        outline_keys = set(outline)
+        structure_keys = set(structure)
+        if outline_keys != structure_keys:
+            issues.append(
+                "building key mismatch: "
+                f"outline_only={len(outline_keys - structure_keys)}, structure_only={len(structure_keys - outline_keys)}"
+            )
+        issues.extend(validate_structure_topology(structure_path, "roof_structure"))
+        issues.extend(validate_group_mapping(city_root, structure_keys))
+        issues.extend(validate_relative_products(city_root, structure_keys))
+        issues.extend(validate_portable_fkb50_manifest(city_root))
 
     return issues
 
@@ -258,7 +516,13 @@ def command_list(args: argparse.Namespace) -> int:
         "dtm_ground_interpolated_copc_laz",
     ]
     if args.with_buildings:
-        fields.extend(["roof_outline_buildings", "roof_structure_buildings"])
+        fields.extend([
+            "roof_outline_buildings",
+            "roof_structure_buildings",
+            "roof_structure_faces",
+            "relative_roof_outline_buildings",
+            "relative_roof_structure_buildings",
+        ])
     emit_rows(summaries, args.format, fields)
     return 0
 
@@ -292,6 +556,19 @@ def command_inspect(args: argparse.Namespace) -> int:
 def command_validate(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     cities = [resolve_city(root, args.city)] if args.city else discover_city_dirs(root)
+    if not cities:
+        emit_rows(
+            [
+                {
+                    "city": "-",
+                    "status": "error",
+                    "issues": f"no city folders discovered under {root}",
+                }
+            ],
+            args.format,
+            ["city", "status", "issues"],
+        )
+        return 1
     rows: list[dict[str, Any]] = []
     has_issues = False
     for city in cities:
@@ -394,7 +671,17 @@ def audit_hardlinks(root: Path) -> list[AuditIssue]:
 
 def audit_city_validation(root: Path) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
-    for city in discover_city_dirs(root):
+    cities = discover_city_dirs(root)
+    if not cities:
+        return [
+            AuditIssue(
+                "error",
+                "city_validation",
+                ".",
+                f"no city folders discovered under {root}",
+            )
+        ]
+    for city in cities:
         for issue in validate_city(city):
             issues.append(AuditIssue("error", "city_validation", city.name, issue))
     return issues
@@ -457,6 +744,15 @@ def manifest_modality(relative_path: Path) -> str:
             "relative_roof_structure.json",
             "relative_metadata.json",
             "relative_ground_reference_manifest.csv",
+            "fkb50_group_mapping.json",
+            "fkb50_export_manifest.json",
+            "fkb50_benchmark_eligibility.csv",
+            "fkb50_benchmark_eligibility_summary.json",
+            "openpointclass_reference_summary.json",
+            "openpointclass_scene_ground_manifest.json",
+            "roof_outline.geojson",
+            "roof_structure_edges.geojson",
+            "roof_structure_nodes.geojson",
         }:
             return "building_metadata"
         if name.endswith(".json"):
@@ -511,7 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=dataset_root_from_script(),
-        help="Dataset root containing city folders. Defaults to the parent of this script.",
+        help="Dataset root containing city folders. Defaults to ./dataset when present, otherwise the parent of this script.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
