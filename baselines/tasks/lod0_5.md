@@ -1,6 +1,6 @@
 # Task: LOD0.5 — Detailed Roof Geometry (2D, no heights)
 
-> Draft contract. "LOD0.5" here is the full detailed roof geometry of LOD2 but
+> "LOD0.5" here is the full detailed roof geometry of LOD2 but
 > in plan view, with all height/elevation information dropped: 2D roof-plane
 > polygons and the 2D roof-structure graph. It captures complete roof topology
 > and shape without z.

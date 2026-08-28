@@ -1,8 +1,5 @@
 # Task: LOD1 — Prismatic Block
 
-> Draft contract. Confirm the single-height definition and metrics before
-> publishing.
-
 ## Goal
 
 Predict a prismatic (extruded) block model: the building footprint plus a single

@@ -1,7 +1,5 @@
 # Task: LOD2 — Roof Reconstruction
 
-> Draft contract. Confirm metrics/matching rules before publishing.
-
 ## Goal
 
 Reconstruct per-building LOD2 roof geometry as the 3D roof-structure graph.

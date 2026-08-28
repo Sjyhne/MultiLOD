@@ -1,7 +1,5 @@
 # Task: LOD0 — Building Footprint
 
-> Draft contract. Confirm the target definition and metrics before publishing.
-
 ## Goal
 
 Predict the 2D building footprint polygon (plan-view outline) for each building.

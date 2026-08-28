@@ -76,3 +76,8 @@ stdlib-only: it inspects baseline metadata without importing baseline code.
 python tools/multilod_baselines.py list
 python tools/multilod_baselines.py validate
 ```
+
+Validation checks method metadata and the shared split files. When the dataset
+payload is available under `dataset/`, it also requires the split ids to match
+the current relative roof targets exactly. Use `--dataset-root <path>` when the
+payload is stored elsewhere.
