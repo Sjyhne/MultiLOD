@@ -1,0 +1,28 @@
+task: lod2
+method: heat_adapted
+protocol: lod2_derive_down
+
+seed: 0
+image_size: 256
+inputs:
+  - aerial_cog
+
+adaptations:
+  two_class_junctions: true  # interior vs boundary
+  clip_out_of_frame: true
+  export_interior_only: true
+  height_source: surfaceclass_median
+
+train:
+  split: train
+  val_split: val
+  epochs: 20
+  lr: 0.001
+  boundary_weight: 0.35
+  truncate_prob: 0.5
+  peak_thresh: 0.25
+  edge_thresh: 0.45
+
+eval:
+  split: val
+  derive_down: true

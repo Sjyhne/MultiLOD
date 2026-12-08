@@ -1,0 +1,33 @@
+{
+  "task": "lod2",
+  "split": "val",
+  "n_buildings": 1448,
+  "n_missing": 1192,
+  "n_scored": 256,
+  "dist_thresh_m": 2.0,
+  "protocol": "lod2_derive_down",
+  "metrics": {
+    "lod2": {
+      "edge_f1": 0.011952289925003275,
+      "node_f1": 0.08817911161200355,
+      "z_mae": 0.7466032203667533,
+      "z_rmse": 0.8741647609655914
+    },
+    "lod0": {
+      "boundary_f1": 0.0703943438580066,
+      "footprint_iou": 0.09685927902916681
+    },
+    "lod0_5": {
+      "edge_f1": 0.011274382926479393,
+      "edge_precision": 0.12202229780640954,
+      "edge_recall": 0.01278456428633441,
+      "node_f1": 0.0882363376212866,
+      "node_precision": 0.13339568611465485,
+      "node_recall": 0.10716280925898179
+    },
+    "lod1": {
+      "footprint_iou": 0.09685927902916681,
+      "height_rmse_m": 2.713735356463909
+    }
+  }
+}
