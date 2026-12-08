@@ -1,0 +1,4 @@
+path,role,notes
+checkpoints/,checkpoints,best.pt / last.pt from train.py
+predictions/,predictions,LOD2 JSON per building from predict.py
+metrics.json,metrics,baselines/common/eval.py --derive-down
