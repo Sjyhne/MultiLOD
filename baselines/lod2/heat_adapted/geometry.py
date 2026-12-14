@@ -144,7 +144,7 @@ def render_corner_heatmaps(
     nodes_xy: np.ndarray,
     node_kind: np.ndarray,
     image_size: int,
-    sigma: float = 2.0,
+    sigma: float = 1.5,
 ) -> np.ndarray:
     """Return ``(2, H, W)`` float32 heatmaps: channel0=interior, channel1=boundary."""
     heat = np.zeros((2, image_size, image_size), dtype=np.float32)

@@ -42,6 +42,7 @@ def _render_and_save(payload: dict) -> dict:
             limit=payload["limit"],
             truncate_prob=payload["truncate_prob"],
             seed=payload["seed"],
+            sigma=payload.get("sigma", 1.5),
         )
         sample = ds[payload["index"]]
         tmp = path.with_suffix(".pt.tmp")
@@ -56,6 +57,8 @@ def _render_and_save(payload: dict) -> dict:
                 "edge_b": sample["edge_b"],
                 "city": sample["city"],
                 "building_id": sample["building_id"],
+                "building_ids_in_crop": sample.get("building_ids_in_crop", [sample["building_id"]]),
+                "n_buildings_in_crop": int(sample.get("n_buildings_in_crop", 1)),
                 "n_interior": sample["n_interior"],
                 "n_boundary": sample["n_boundary"],
             },
@@ -66,6 +69,7 @@ def _render_and_save(payload: dict) -> dict:
             "file": path.name,
             "city": sample["city"],
             "building_id": sample["building_id"],
+            "n_buildings_in_crop": int(sample.get("n_buildings_in_crop", 1)),
             "n_interior": sample["n_interior"],
             "n_boundary": sample["n_boundary"],
             "truncated": payload["truncate_prob"] > 0,
@@ -93,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--image-size", type=int, default=256)
     parser.add_argument("--truncate-prob", type=float, default=0.0)
+    parser.add_argument("--sigma", type=float, default=1.5, help="Junction heatmap Gaussian σ.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--start-index", type=int, default=0)
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                 "image_size": args.image_size,
                 "limit": args.limit,
                 "truncate_prob": args.truncate_prob,
+                "sigma": args.sigma,
                 "seed": args.seed,
                 "index": i,
                 "out_path": str(args.output / f"{out_index:06d}.pt"),

@@ -30,7 +30,7 @@ class HeatAdaptedNet(nn.Module):
     with an explicit interior/boundary split for MultiLOD tile clipping.
     """
 
-    def __init__(self, image_size: int = 256, edge_hidden: int = 64):
+    def __init__(self, image_size: int = 256, edge_hidden: int = 128):
         super().__init__()
         self.image_size = image_size
         self.enc1 = ConvBNAct(3, 32, s=2)   # /2
@@ -42,8 +42,9 @@ class HeatAdaptedNet(nn.Module):
         self.up1 = ConvBNAct(64 + 32, 64)
         self.head = nn.Conv2d(64, 2, kernel_size=1)  # interior, boundary
         # local feat@A (256) + local feat@B (256) + norm xy A/B (4)
+        # + relative geometry: dx, dy, length, cosθ, sinθ (5)
         self.edge_mlp = nn.Sequential(
-            nn.Linear(256 + 256 + 4, edge_hidden),
+            nn.Linear(256 + 256 + 4 + 5, edge_hidden),
             nn.ReLU(inplace=True),
             nn.Linear(edge_hidden, edge_hidden),
             nn.ReLU(inplace=True),
@@ -101,8 +102,13 @@ class HeatAdaptedNet(nn.Module):
         size = float(self.image_size)
         a = corners_a / size
         b = corners_b / size
-        # local endpoint features + normalized coords (HEAT-like pairwise cue)
-        inp = torch.cat([fa, fb, a, b], dim=1)
+        delta = b - a
+        length = torch.linalg.norm(delta, dim=1, keepdim=True).clamp_min(1e-6)
+        # unit direction → cosθ / sinθ in image space (x right, y down)
+        cos_t = delta[:, 0:1] / length
+        sin_t = delta[:, 1:2] / length
+        # local endpoint features + norm coords + relative geometry
+        inp = torch.cat([fa, fb, a, b, delta, length, cos_t, sin_t], dim=1)
         return self.edge_mlp(inp).squeeze(-1)
 
 

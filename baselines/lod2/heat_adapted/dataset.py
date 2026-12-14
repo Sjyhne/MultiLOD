@@ -1,4 +1,9 @@
-"""Building-centered tiles with clipped 2-class roof graphs."""
+"""Building-centered tiles with clipped 2-class roof graphs.
+
+Crops are still *centered* on one split building (via ``build_image_view``), but
+supervision is the **union of every roof graph that intersects the crop** in the
+same city — not only the anchor building.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +16,13 @@ from torch.utils.data import Dataset
 
 from baselines.common.data import iter_split_buildings, load_roof_structure
 from baselines.common.derive import lod2_payload_from_structure
-from baselines.common.projection import DEFAULT_IMAGE_SIZE, build_image_view
-from baselines.common.tile_graph import NODE_BOUNDARY, NODE_INTERIOR, clip_graph_to_tile
+from baselines.common.projection import DEFAULT_IMAGE_SIZE, ImageView, build_image_view
+from baselines.common.tile_graph import (
+    NODE_BOUNDARY,
+    NODE_INTERIOR,
+    clip_graph_to_tile,
+    collect_tile_graphs,
+)
 from baselines.lod2.heat_adapted.geometry import clip_structure_to_view, render_corner_heatmaps
 
 
@@ -107,19 +117,132 @@ def _truncate_sample(
     return image_out, nodes_c, edges_c, kinds
 
 
+def _crs_xy_bbox(nodes_abs: np.ndarray) -> tuple[float, float, float, float] | None:
+    if len(nodes_abs) == 0:
+        return None
+    return (
+        float(nodes_abs[:, 0].min()),
+        float(nodes_abs[:, 1].min()),
+        float(nodes_abs[:, 0].max()),
+        float(nodes_abs[:, 1].max()),
+    )
+
+
+def _bboxes_intersect(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> bool:
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _expand_bbox(
+    bbox: tuple[float, float, float, float],
+    *,
+    expand_m: float,
+) -> tuple[float, float, float, float]:
+    return (bbox[0] - expand_m, bbox[1] - expand_m, bbox[2] + expand_m, bbox[3] + expand_m)
+
+
+def _absolute_lod2_graph(structure: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, float]:
+    lod2 = lod2_payload_from_structure(structure)
+    nodes_xyz = np.asarray(lod2["nodes_xyz"], dtype=np.float64)
+    edges = (
+        np.asarray(lod2["edges"], dtype=np.int64)
+        if lod2["edges"]
+        else np.zeros((0, 2), dtype=np.int64)
+    )
+    ground = float(structure.get("ground_reference_z", 0.0))
+    nodes_abs = nodes_xyz.copy()
+    if len(nodes_abs):
+        nodes_abs[:, 2] = nodes_abs[:, 2] + ground
+    return nodes_abs, edges, ground
+
+
+def _union_graphs_in_view(
+    *,
+    city_dir: Path,
+    structure_map: dict[str, Any],
+    bbox_index: dict[str, tuple[float, float, float, float]],
+    view: ImageView,
+    anchor_id: str,
+    anchor_nodes_abs: np.ndarray,
+    search_expand_m: float = 80.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Union every roof graph that intersects the aerial crop.
+
+    Uses ``collect_tile_graphs`` (outline-aware margin test + absolute structure
+    projection + Liang–Barsky clip with boundary stubs). The CRS ``bbox_index`` /
+    ``search_expand_m`` args are kept for API compatibility but no longer gate
+    inclusion — membership is decided in image/crop space.
+    """
+    del structure_map, bbox_index, anchor_nodes_abs, search_expand_m  # image-space union
+    tile = collect_tile_graphs(Path(city_dir), view)
+    kept = [str(b) for b in tile.building_ids]
+    # Ensure the split anchor is listed first when present (stable for debugging).
+    if str(anchor_id) in kept:
+        kept = [str(anchor_id)] + [b for b in kept if b != str(anchor_id)]
+        # Re-order node blocks to match kept order for viz/span reconstruction.
+        # collect_tile_graphs order may differ; rebuild by per-building clip.
+        from baselines.common.tile_graph import iter_building_graphs_in_view
+
+        blocks = {str(bid): (n, e, k) for bid, n, e, k in iter_building_graphs_in_view(Path(city_dir), view)}
+        all_nodes: list[np.ndarray] = []
+        all_edges: list[np.ndarray] = []
+        all_kinds: list[np.ndarray] = []
+        offset = 0
+        ordered_ids: list[str] = []
+        for bid in kept:
+            if bid not in blocks:
+                continue
+            nodes, edges, kinds = blocks[bid]
+            if len(nodes) == 0:
+                continue
+            all_nodes.append(nodes)
+            all_kinds.append(kinds.astype(np.int8, copy=False))
+            if len(edges):
+                all_edges.append(edges.astype(np.int64) + offset)
+            ordered_ids.append(bid)
+            offset += len(nodes)
+        if not all_nodes:
+            return (
+                np.zeros((0, 2), dtype=np.float32),
+                np.zeros((0, 2), dtype=np.int64),
+                np.zeros((0,), dtype=np.int8),
+                [],
+            )
+        return (
+            np.concatenate(all_nodes, axis=0).astype(np.float32),
+            np.concatenate(all_edges, axis=0).astype(np.int64) if all_edges else np.zeros((0, 2), dtype=np.int64),
+            np.concatenate(all_kinds, axis=0).astype(np.int8),
+            ordered_ids,
+        )
+    return (
+        tile.nodes_xy.astype(np.float32),
+        tile.edges.astype(np.int64),
+        tile.node_kind.astype(np.int8),
+        kept,
+    )
+
+
 class HeatAdaptedDataset(Dataset):
-    """One sample = aerial crop + dual junction heatmaps + edge list + kinds."""
+    """One sample = aerial crop + dual junction heatmaps + edge list + kinds.
+
+    The crop is centered on ``building_id`` (anchor), but heatmaps / edges
+    supervise **all** roof graphs that remain after clipping into that crop.
+    """
 
     def __init__(
         self,
         split: str,
         *,
         image_size: int = DEFAULT_IMAGE_SIZE,
-        sigma: float = 2.0,
+        sigma: float = 1.5,
         limit: int | None = None,
         relative: bool = True,
         truncate_prob: float = 0.0,
         seed: int = 0,
+        multi_building: bool = True,
+        search_expand_m: float = 80.0,
     ) -> None:
         self.split = split
         self.image_size = image_size
@@ -127,12 +250,15 @@ class HeatAdaptedDataset(Dataset):
         self.relative = relative
         self.truncate_prob = float(truncate_prob)
         self.seed = int(seed)
+        self.multi_building = bool(multi_building)
+        self.search_expand_m = float(search_expand_m)
         self.records: list[tuple[str, str, Path]] = []
         for city, bid, city_dir in iter_split_buildings(split):
             self.records.append((city, bid, city_dir))
             if limit is not None and len(self.records) >= limit:
                 break
         self._structure_cache: dict[Path, dict[str, Any]] = {}
+        self._bbox_cache: dict[Path, dict[str, tuple[float, float, float, float]]] = {}
 
     def __len__(self) -> int:
         return len(self.records)
@@ -142,20 +268,40 @@ class HeatAdaptedDataset(Dataset):
             self._structure_cache[city_dir] = load_roof_structure(city_dir, relative=self.relative)
         return self._structure_cache[city_dir]
 
+    def _bbox_index(self, city_dir: Path) -> dict[str, tuple[float, float, float, float]]:
+        if city_dir not in self._bbox_cache:
+            index: dict[str, tuple[float, float, float, float]] = {}
+            for bid, structure in self._structure(city_dir).items():
+                nodes_abs, _edges, _g = _absolute_lod2_graph(structure)
+                bb = _crs_xy_bbox(nodes_abs)
+                if bb is not None:
+                    index[str(bid)] = bb
+            self._bbox_cache[city_dir] = index
+        return self._bbox_cache[city_dir]
+
     def __getitem__(self, index: int) -> dict[str, Any]:
         city, building_id, city_dir = self.records[index]
-        structure = self._structure(city_dir)[building_id]
-        lod2 = lod2_payload_from_structure(structure)
-        nodes_xyz = np.asarray(lod2["nodes_xyz"], dtype=np.float64)
-        edges = np.asarray(lod2["edges"], dtype=np.int64) if lod2["edges"] else np.zeros((0, 2), dtype=np.int64)
+        structure_map = self._structure(city_dir)
+        structure = structure_map[building_id]
+        nodes_abs, _edges, ground = _absolute_lod2_graph(structure)
 
         view = build_image_view(city_dir, building_id, image_size=self.image_size)
-        ground = float(structure.get("ground_reference_z", 0.0))
-        nodes_abs = nodes_xyz.copy()
-        if len(nodes_abs):
-            nodes_abs[:, 2] = nodes_abs[:, 2] + ground
+        if self.multi_building:
+            pix_nodes, pix_edges, kinds, building_ids_in_crop = _union_graphs_in_view(
+                city_dir=city_dir,
+                structure_map=structure_map,
+                bbox_index=self._bbox_index(city_dir),
+                view=view,
+                anchor_id=str(building_id),
+                anchor_nodes_abs=nodes_abs,
+                search_expand_m=self.search_expand_m,
+            )
+        else:
+            pix_nodes, pix_edges, kinds = clip_structure_to_view(
+                nodes_abs, _edges, view, city_dir
+            )
+            building_ids_in_crop = [str(building_id)] if len(pix_nodes) else []
 
-        pix_nodes, pix_edges, kinds = clip_structure_to_view(nodes_abs, edges, view, city_dir)
         image = np.ascontiguousarray(view.image.transpose(2, 0, 1)).astype(np.float32) / 255.0
 
         rng = np.random.default_rng(self.seed + index * 10007)
@@ -175,6 +321,8 @@ class HeatAdaptedDataset(Dataset):
         return {
             "city": city,
             "building_id": building_id,
+            "building_ids_in_crop": building_ids_in_crop,
+            "n_buildings_in_crop": len(building_ids_in_crop),
             "city_dir": str(city_dir),
             "image": torch.from_numpy(image),
             "heatmaps": torch.from_numpy(heat),
