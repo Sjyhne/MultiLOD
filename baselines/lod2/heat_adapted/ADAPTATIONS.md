@@ -21,7 +21,9 @@ Vanilla outdoor HEAT assumes a fully visible wireframe inside the crop and a
 | Targets | Clip structure to crop; keep `node_kind` |
 | Junction head | **Two** heatmaps: interior + boundary |
 | Edge head | Score pairs among detected corners (HEAT-style) |
-| Loss | Focal on both maps; edge BCE; boundary weight `<` interior |
+| Loss | Focal on both maps; hard-neg edge BCE; default `1.25 Lint + 0.25 Lbnd + 1.0 Ledge` |
+| Edge head | Pair features + relative geometry (`dx,dy,len,cosθ,sinθ`) |
+| Junction σ | Default heatmap σ `1.5` (sharper than classic HEAT soft blobs) |
 | Official submit | Export **interior** nodes + interior–interior edges only to CRS |
 | Eval | Same LOD2-primary `--derive-down` harness |
 
@@ -38,8 +40,15 @@ Vanilla outdoor HEAT assumes a fully visible wireframe inside the crop and a
 - Height lift uses DSM neighbourhood medians after camera unprojection; no GT
   roof height is used at inference (only `ground_reference_z` for relative z).
 
+## Multi-building crops (label fix)
+
+Crops remain **centered** on one split building, but supervision is the union of
+**all** roof graphs that intersect that crop (same city), clipped with interior /
+boundary kinds. Official predict/eval is still one JSON per building (anchor).
+
 ## Non-goals (v1)
 
 - Full upstream HEAT codebase / pretrained outdoor checkpoint port
 - End-to-end learned depth (DSM lift first)
-- Multi-building tile detection (building-centered samples)
+- Joint multi-building detection head / NMS across instances (graphs are unioned
+  as disjoint components in the same heatmaps)
