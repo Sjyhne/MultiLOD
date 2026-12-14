@@ -88,24 +88,63 @@ def decode_setting(
     return corners.detach().cpu().numpy().astype(np.float64), edges, thr
 
 
-def select_samples(manifest: list[dict], *, n_random: int, hard_ids: list[str], seed: int) -> list[dict]:
-    by_id = {e["building_id"]: e for e in manifest}
-    chosen: dict[str, dict] = {}
+def _hydrate_manifest_entry(entry: dict, cache_dir: Path | None) -> dict:
+    """Fill null city/building_id from the cached ``.pt`` when resume skipped re-render.
+
+    ``build_cache.py`` records ``building_id: null`` for ``skipped_existing`` tiles.
+    Selection must not key on that null (it would collapse many tiles into one).
+    """
+    out = dict(entry)
+    if out.get("building_id") not in (None, "") and out.get("city") not in (None, ""):
+        return out
+    if cache_dir is None:
+        return out
+    path = cache_dir / str(out["file"])
+    if not path.is_file():
+        return out
+    sample = torch.load(path, map_location="cpu", weights_only=False)
+    if out.get("building_id") in (None, ""):
+        out["building_id"] = sample.get("building_id")
+    if out.get("city") in (None, ""):
+        out["city"] = sample.get("city")
+    if out.get("n_buildings_in_crop") is None and "n_buildings_in_crop" in sample:
+        out["n_buildings_in_crop"] = int(sample["n_buildings_in_crop"])
+    return out
+
+
+def select_samples(
+    manifest: list[dict],
+    *,
+    n_random: int,
+    hard_ids: list[str],
+    seed: int,
+    cache_dir: Path | None = None,
+) -> list[dict]:
+    # Deduplicate by cache filename (stable even when building_id is null).
+    hydrated = [_hydrate_manifest_entry(e, cache_dir) for e in manifest]
+    by_file = {e["file"]: e for e in hydrated}
+    by_id = {e["building_id"]: e for e in hydrated if e.get("building_id") not in (None, "")}
+    chosen_files: set[str] = set()
     for hid in hard_ids:
         if hid in by_id:
-            chosen[hid] = by_id[hid]
+            chosen_files.add(by_id[hid]["file"])
     rng = np.random.default_rng(seed)
     # Prefer multi-building crops for MB ckpt relevance.
-    mb = [e for e in manifest if int(e.get("n_buildings_in_crop") or 1) >= 2]
-    pool = mb if len(mb) >= n_random else manifest
+    mb = [e for e in hydrated if int(e.get("n_buildings_in_crop") or 1) >= 2]
+    pool = mb if len(mb) >= n_random else hydrated
     idxs = rng.choice(len(pool), size=min(n_random, len(pool)), replace=False)
     for i in idxs:
-        e = pool[int(i)]
-        chosen[e["building_id"]] = e
-    # Stable order: hard tiles first, then by file name.
+        chosen_files.add(pool[int(i)]["file"])
     hard_set = set(hard_ids)
-    rest = sorted((e for bid, e in chosen.items() if bid not in hard_set), key=lambda e: e["file"])
-    hard = [chosen[h] for h in hard_ids if h in chosen]
+    hard = []
+    for hid in hard_ids:
+        e = by_id.get(hid)
+        if e is not None and e["file"] in chosen_files:
+            hard.append(e)
+    rest = sorted(
+        (by_file[f] for f in chosen_files if by_file[f].get("building_id") not in hard_set),
+        key=lambda e: e["file"],
+    )
     return hard + rest
 
 
@@ -195,7 +234,13 @@ def main(argv: list[str] | None = None) -> int:
     args.overlay_dir.mkdir(parents=True, exist_ok=True)
 
     manifest = json.loads((args.cache_dir / "manifest.json").read_text())
-    samples_meta = select_samples(manifest, n_random=args.n_random, hard_ids=args.hard_ids, seed=args.seed)
+    samples_meta = select_samples(
+        manifest,
+        n_random=args.n_random,
+        hard_ids=args.hard_ids,
+        seed=args.seed,
+        cache_dir=args.cache_dir,
+    )
     (out_dir / "subset.json").write_text(
         json.dumps(
             {
