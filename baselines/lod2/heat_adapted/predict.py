@@ -85,6 +85,13 @@ def _score_edges(model: HeatAdaptedNet, feat: torch.Tensor, corners: torch.Tenso
     return edges
 
 
+def _effective_peak_thresh(heat_map: torch.Tensor, peak_thresh: float, rel_frac: float) -> float:
+    """Absolute peak thresh, optionally floored by ``rel_frac * max(heat)``."""
+    if rel_frac > 0:
+        return max(float(peak_thresh), float(heat_map.max()) * float(rel_frac))
+    return float(peak_thresh)
+
+
 @torch.no_grad()
 def predict_building(
     model: HeatAdaptedNet,
@@ -96,7 +103,9 @@ def predict_building(
     device: torch.device,
     peak_thresh: float,
     edge_thresh: float,
-    topk: int = 32,
+    topk: int = 128,
+    nms_kernel: int = 5,
+    rel_frac: float = 0.0,
 ) -> dict:
     view = build_image_view(city_dir, building_id, image_size=model.image_size)
     image = torch.from_numpy(
@@ -105,10 +114,15 @@ def predict_building(
     out = model(image)
     logits = out["junction_logits"][0]
     heat = torch.sigmoid(logits)
-    # Relative threshold: under-trained heatmaps are weak; keep strongest peaks.
-    thr = max(peak_thresh, float(heat[NODE_INTERIOR].max()) * 0.85)
-    interior = nms_peaks(heat[NODE_INTERIOR], threshold=thr, topk=topk)
-    _boundary = nms_peaks(heat[NODE_BOUNDARY], threshold=max(peak_thresh, float(heat[NODE_BOUNDARY].max()) * 0.9), topk=topk)
+    # Default decode for run_gpu_mb: absolute peak thresh (rel_frac=0). A high
+    # relative floor (e.g. 0.85*max) collapses recall on multi-building crops.
+    thr = _effective_peak_thresh(heat[NODE_INTERIOR], peak_thresh, rel_frac)
+    interior = nms_peaks(heat[NODE_INTERIOR], threshold=thr, nms_kernel=nms_kernel, topk=topk)
+    if rel_frac > 0:
+        b_thr = max(peak_thresh, float(heat[NODE_BOUNDARY].max()) * 0.9)
+    else:
+        b_thr = peak_thresh
+    _boundary = nms_peaks(heat[NODE_BOUNDARY], threshold=b_thr, nms_kernel=nms_kernel, topk=topk)
 
     if interior.shape[0] == 0:
         return {"nodes_xyz": [], "edges": [], "n_boundary_peaks": int(_boundary.shape[0])}
@@ -186,9 +200,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", required=True, choices=("train", "val", "test"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--peak-thresh", type=float, default=0.30)
-    parser.add_argument("--edge-thresh", type=float, default=0.65)
-    parser.add_argument("--topk", type=int, default=32)
+    # Defaults from experiments/heat_decode_sweep on checkpoints/run_gpu_mb/best.pt
+    parser.add_argument("--peak-thresh", type=float, default=0.35)
+    parser.add_argument("--edge-thresh", type=float, default=0.85)
+    parser.add_argument("--topk", type=int, default=128)
+    parser.add_argument("--nms-kernel", type=int, default=5)
+    parser.add_argument(
+        "--rel-frac",
+        type=float,
+        default=0.0,
+        help="If >0, peak thresh = max(peak_thresh, rel_frac * heatmap_max). 0 = absolute only.",
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args(argv)
 
@@ -219,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
                 peak_thresh=args.peak_thresh,
                 edge_thresh=args.edge_thresh,
                 topk=args.topk,
+                nms_kernel=args.nms_kernel,
+                rel_frac=args.rel_frac,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"WARN {city}/{building_id}: {exc}", file=sys.stderr)
