@@ -155,8 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--detector",
         choices=("lsd", "deeplsd"),
-        default="lsd",
-        help="2D line detector (lsd for CPU smoke; deeplsd needs CUDA)",
+        default="deeplsd",
+        help="2D line detector (deeplsd preferred for aerial; lsd = CPU fallback)",
     )
     p.add_argument("--output-dir", type=Path, default=None)
     p.add_argument("--config-file", type=Path, default=None)
@@ -194,7 +194,9 @@ def main(argv: list[str] | None = None) -> None:
 
     out = (args.output_dir or (scene / f"limap_{args.mode}_{args.detector}")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    cfg = args.config_file or _default_cfg(args.mode, args.detector)
+    # Resolve before runners chdir into third_party/limap (relative --config-file
+    # would otherwise be reinterpreted against that tree).
+    cfg = (args.config_file or _default_cfg(args.mode, args.detector)).resolve()
     if not cfg.is_file():
         raise SystemExit(f"Config not found: {cfg}")
 
