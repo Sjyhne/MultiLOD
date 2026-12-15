@@ -112,8 +112,20 @@ class HeatAdaptedNet(nn.Module):
         return self.edge_mlp(inp).squeeze(-1)
 
 
-def focal_heatmap_loss(logits: torch.Tensor, target: torch.Tensor, gamma: float = 2.0) -> torch.Tensor:
-    """Soft focal loss on heatmaps (logits vs [0,1] targets)."""
+def focal_heatmap_loss(
+    logits: torch.Tensor,
+    target: torch.Tensor,
+    gamma: float = 2.0,
+    *,
+    density_reweight: bool = False,
+    density_kernel: int = 9,
+    density_power: float = 0.5,
+) -> torch.Tensor:
+    """Soft focal loss on heatmaps (logits vs [0,1] targets).
+
+    When ``density_reweight`` is on, positive pixels in crowded roofs get a
+    higher weight via inverse local positive density (plan rank-3 lever).
+    """
     prob = torch.sigmoid(logits)
     eps = 1e-6
     pos = target.gt(0.5).float()
@@ -123,7 +135,22 @@ def focal_heatmap_loss(logits: torch.Tensor, target: torch.Tensor, gamma: float 
     # down-weight easy background a bit more when target is soft gaussian
     soft_neg = (1.0 - target) ** 4
     neg_loss = neg_loss * soft_neg
-    return (pos_loss + neg_loss).mean()
+    loss = pos_loss + neg_loss
+    if density_reweight and bool(pos.any()):
+        k = max(3, int(density_kernel) | 1)  # odd
+        pad = k // 2
+        if pos.ndim == 2:
+            dens = F.avg_pool2d(pos[None, None], kernel_size=k, stride=1, padding=pad)[0, 0]
+        elif pos.ndim == 3:
+            dens = F.avg_pool2d(pos.unsqueeze(1), kernel_size=k, stride=1, padding=pad)[:, 0]
+        else:
+            raise ValueError(f"target must be HxW or BxHxW, got {tuple(target.shape)}")
+        # dens ∈ (0,1]; denser neighbourhood → larger weight
+        weight = torch.ones_like(loss)
+        inv = dens.clamp_min(1.0 / (k * k)).pow(-float(density_power))
+        weight = torch.where(pos > 0, inv, weight)
+        loss = loss * weight
+    return loss.mean()
 
 
 def nms_peaks(
