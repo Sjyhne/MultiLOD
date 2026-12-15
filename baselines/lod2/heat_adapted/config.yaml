@@ -17,21 +17,30 @@ adaptations:
 train:
   split: train
   val_split: val
-  epochs: 70
+  # v3 package (stacked on v2): soften hard-negs, recover edge recall, mild rotate,
+  # sharper σ + density reweight, denser oversample, longer schedule.
+  epochs: 80
   lr: 0.001
   cosine_lr: true
-  early_stop_patience: 12
+  cosine_eta_min_ratio: 0.05
+  early_stop_patience: 15
   interior_weight: 1.25
   boundary_weight: 0.25
   edge_loss_weight: 1.0
-  sigma: 1.5
+  pos_edge_weight: 1.75
+  hard_neg_frac: 0.4
+  hard_neg_weight: 1.15
+  neg_ratio: 3.0
+  sigma: 1.25
+  density_reweight: true
   truncate_prob: 0.5
   aug_flip: true
   aug_jitter: true
-  dense_oversample: 2.0
+  aug_rotate_deg: 8.0
+  dense_oversample: 3.0
   dense_min_buildings: 4
   dense_min_interior: 40
-  # Decode defaults for checkpoints/run_gpu_mb/best.pt (see docs/heat-decode-sweep.md)
+  # Decode defaults (fair compare vs v2 overlays); retune after train if needed
   peak_thresh: 0.35
   edge_thresh: 0.85
   topk: 128
