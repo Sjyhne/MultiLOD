@@ -38,3 +38,9 @@ baselines/**/predictions/
 *.pt
 *.pth
 *.onnx
+
+# Local LIMAP checkout (install_env.sh clones it)
+/third_party/limap/
+
+# Local LIMAP experiment outputs
+/experiments/limap/
