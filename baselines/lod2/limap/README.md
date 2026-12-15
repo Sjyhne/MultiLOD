@@ -29,24 +29,27 @@ Writes `images/`, `sparse/` (COLMAP), `depth/` (from COPC), and `manifest.json`.
 
 ## Run LIMAP
 
-Preferred (uses COPC depth):
+Preferred (COPC depth + **DeepLSD** on GPU — LSD overfits tile texture on aerial roofs):
 
 ```bash
-CUDA_VISIBLE_DEVICES=5 python baselines/lod2/limap/run_scene.py \
-  --scene-dir experiments/limap/bergen_1562489 \
-  --mode geometry_guided \
-  --detector lsd \
-  --n-visible-views 2
-```
-
-DeepLSD (GPU):
-
-```bash
+# First DeepLSD run downloads ~99MB weights to ~/.limap/models/line2d/DeepLSD/
+# (ETHZ host may 429; retry or: curl -L -o ~/.limap/models/line2d/DeepLSD/deeplsd_md.tar \
+#   https://cvg-data.inf.ethz.ch/DeepLSD/deeplsd_md.tar)
 CUDA_VISIBLE_DEVICES=5 python baselines/lod2/limap/run_scene.py \
   --scene-dir experiments/limap/bergen_1562489 \
   --mode geometry_guided \
   --detector deeplsd \
-  --n-visible-views 2
+  --n-visible-views 1 --max-image-dim 1600 --cuda-device 5
+```
+
+CPU / classical fallback:
+
+```bash
+python baselines/lod2/limap/run_scene.py \
+  --scene-dir experiments/limap/bergen_1562489 \
+  --mode geometry_guided \
+  --detector lsd \
+  --n-visible-views 1
 ```
 
 Classic posed triangulation (hloc points + line triangulation):

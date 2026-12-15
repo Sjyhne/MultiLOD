@@ -6,7 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SCENE="${ROOT}/experiments/limap/bergen_1562489"
 STORE_MEDIA="${LIMAP_SMOKE_MEDIA:-}"
 GPU="${CUDA_VISIBLE_DEVICES:-5}"
-DETECTOR="${LIMAP_DETECTOR:-lsd}"
+# Prefer DeepLSD on GPU (LSD over-detects tile texture on aerial roofs).
+DETECTOR="${LIMAP_DETECTOR:-deeplsd}"
 
 # shellcheck disable=SC1091
 source "$(conda info --base)/etc/profile.d/conda.sh"
