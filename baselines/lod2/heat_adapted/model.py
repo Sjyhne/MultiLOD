@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchvision.models import ResNet50_Weights, resnet50
+from torchvision.ops import FrozenBatchNorm2d
 
 from baselines.lod2.heat_adapted.geometry import suppress_crossing_edges
 
@@ -40,13 +43,32 @@ class ConvNormAct(nn.Module):
 ConvBNAct = ConvNormAct
 
 
-class HeatAdaptedNet(nn.Module):
-    """Lightweight encoder-decoder with 2 junction heatmaps + edge affinity head.
+def _canonicalize_pairs(
+    corners_a: torch.Tensor,
+    corners_b: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sort each undirected edge's endpoints by ``(y, x)`` for bit-exact symmetry."""
+    swap = (corners_a[:, 1] > corners_b[:, 1]) | (
+        (corners_a[:, 1] == corners_b[:, 1]) & (corners_a[:, 0] > corners_b[:, 0])
+    )
+    pa = torch.where(swap.unsqueeze(1), corners_b, corners_a)
+    pb = torch.where(swap.unsqueeze(1), corners_a, corners_b)
+    return pa, pb
 
-    Supports two edge heads:
-    - ``legacy`` (v2/v3 checkpoints): BatchNorm2d + stride-16 endpoint-only MLP.
-    - ``loi`` (v4a Track A): GroupNorm + fused /4 & /8 decoder feature map +
-      order-symmetric along-edge LoI pooling over ``loi_points`` points.
+
+class HeatAdaptedNet(nn.Module):
+    """Dual-junction + multi-stage edge affinity model for MultiLOD tiles.
+
+    Supports:
+    - ``backbone="unet"`` + ``edge_head="legacy"`` (v2/v3 checkpoints):
+      scratch 4-conv UNet with BatchNorm2d + stride-16 endpoint-only MLP.
+    - ``backbone="unet"`` + ``edge_head="loi"`` (v4a Track A):
+      GroupNorm UNet + fused /4 & /8 decoder feature map + symmetric LoI MLP.
+    - ``backbone="resnet50_fpn"`` + ``edge_head="transformer"`` (v4b Track B):
+      ImageNet-pretrained ResNet-50 (FrozenBatchNorm2d) + GroupNorm FPN (B1),
+      Stage-1 all-pairs LoI filter -> Stage-2 top-K Edge Transformer with
+      edge-to-edge self-attention (B2), and Stage-3 weight-sharing geometry-only
+      refinement pass (B3).
     """
 
     def __init__(
@@ -59,25 +81,104 @@ class HeatAdaptedNet(nn.Module):
         loi_points: int = 11,
         edge_feat_dim: int = 64,
         head_bias_init: float | None = None,
+        backbone: str = "unet",
+        pretrained_backbone: bool = False,
+        fpn_dim: int = 128,
+        transformer_dim: int = 256,
+        transformer_heads: int = 8,
+        transformer_layers: int = 4,
+        transformer_ffn_dim: int = 512,
+        transformer_dropout: float = 0.1,
+        stage2_k_mult: int = 3,
+        stage2_k_min: int = 256,
+        stage2_k_max: int = 1024,
+        geom_pe_freqs: int = 16,
+        refine_weight: float = 0.35,
     ):
         super().__init__()
-        if edge_head not in ("legacy", "loi"):
-            raise ValueError(f"Unsupported edge_head={edge_head!r}; expected 'legacy' or 'loi'")
+        if backbone not in ("unet", "resnet50_fpn"):
+            raise ValueError(f"Unsupported backbone={backbone!r}; expected 'unet' or 'resnet50_fpn'")
+        if edge_head not in ("legacy", "loi", "transformer"):
+            raise ValueError(
+                f"Unsupported edge_head={edge_head!r}; expected 'legacy', 'loi', or 'transformer'"
+            )
+        if backbone == "resnet50_fpn" and edge_head == "legacy":
+            raise ValueError("backbone='resnet50_fpn' requires edge_head='loi' or 'transformer'")
+
         self.image_size = int(image_size)
         self.edge_hidden = int(edge_hidden)
         self.norm_type = str(norm)
+        self.backbone_type = str(backbone)
+        self.pretrained_backbone = bool(pretrained_backbone)
+        self.fpn_dim = int(fpn_dim)
         self.edge_head = str(edge_head)
         self.loi_points = int(loi_points)
         self.edge_feat_dim = int(edge_feat_dim)
+        self.transformer_dim = int(transformer_dim)
+        self.transformer_heads = int(transformer_heads)
+        self.transformer_layers = int(transformer_layers)
+        self.transformer_ffn_dim = int(transformer_ffn_dim)
+        self.transformer_dropout = float(transformer_dropout)
+        self.stage2_k_mult = int(stage2_k_mult)
+        self.stage2_k_min = int(stage2_k_min)
+        self.stage2_k_max = int(stage2_k_max)
+        self.geom_pe_freqs = int(geom_pe_freqs)
+        self.refine_weight = float(refine_weight)
 
-        self.enc1 = ConvNormAct(3, 32, s=2, norm=norm)      # /2
-        self.enc2 = ConvNormAct(32, 64, s=2, norm=norm)     # /4
-        self.enc3 = ConvNormAct(64, 128, s=2, norm=norm)    # /8
-        self.enc4 = ConvNormAct(128, 256, s=2, norm=norm)   # /16
-        self.up3 = ConvNormAct(256 + 128, 128, norm=norm)   # /8
-        self.up2 = ConvNormAct(128 + 64, 64, norm=norm)     # /4
-        self.up1 = ConvNormAct(64 + 32, 64, norm=norm)      # /2
-        self.head = nn.Conv2d(64, 2, kernel_size=1)         # interior, boundary
+        if self.backbone_type == "unet":
+            self.enc1 = ConvNormAct(3, 32, s=2, norm=norm)      # /2
+            self.enc2 = ConvNormAct(32, 64, s=2, norm=norm)     # /4
+            self.enc3 = ConvNormAct(64, 128, s=2, norm=norm)    # /8
+            self.enc4 = ConvNormAct(128, 256, s=2, norm=norm)   # /16
+            self.up3 = ConvNormAct(256 + 128, 128, norm=norm)   # /8
+            self.up2 = ConvNormAct(128 + 64, 64, norm=norm)     # /4
+            self.up1 = ConvNormAct(64 + 32, 64, norm=norm)      # /2
+            self.head = nn.Conv2d(64, 2, kernel_size=1)         # interior, boundary
+            edge_proj_in_ch = 64 + 128
+        else:
+            # B1: ImageNet-pretrained ResNet-50 (FrozenBatchNorm2d) + GroupNorm FPN.
+            weights = ResNet50_Weights.DEFAULT if pretrained_backbone else None
+            r50 = resnet50(weights=weights, norm_layer=FrozenBatchNorm2d)
+            # Keep only conv/residual stages (drop avgpool/fc to avoid unused params).
+            self.backbone = nn.ModuleDict(
+                {
+                    "conv1": r50.conv1,
+                    "bn1": r50.bn1,
+                    "relu": r50.relu,
+                    "maxpool": r50.maxpool,
+                    "layer1": r50.layer1,
+                    "layer2": r50.layer2,
+                    "layer3": r50.layer3,
+                    "layer4": r50.layer4,
+                }
+            )
+            self.register_buffer(
+                "img_mean",
+                torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1),
+                persistent=False,
+            )
+            self.register_buffer(
+                "img_std",
+                torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1),
+                persistent=False,
+            )
+            fpn_norm = "gn" if norm == "gn" else norm
+            d = self.fpn_dim
+            self.fpn_lat5 = ConvNormAct(2048, d, k=1, norm=fpn_norm)
+            self.fpn_lat4 = ConvNormAct(1024, d, k=1, norm=fpn_norm)
+            self.fpn_lat3 = ConvNormAct(512, d, k=1, norm=fpn_norm)
+            self.fpn_lat2 = ConvNormAct(256, d, k=1, norm=fpn_norm)
+            self.fpn_smooth5 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.fpn_smooth4 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.fpn_smooth3 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.fpn_smooth2 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            # Corner decoder fuses /4 FPN (p2) upsampled to /2 with /2 stem features (c1, 64ch).
+            self.corner_dec = nn.Sequential(
+                ConvNormAct(d + 64, 64, k=3, norm=fpn_norm),
+                ConvNormAct(64, 64, k=3, norm=fpn_norm),
+            )
+            self.head = nn.Conv2d(64, 2, kernel_size=1)
+            edge_proj_in_ch = 2 * d
 
         if head_bias_init is not None:
             nn.init.constant_(self.head.bias, float(head_bias_init))
@@ -96,9 +197,9 @@ class HeatAdaptedNet(nn.Module):
         else:
             if self.loi_points < 2:
                 raise ValueError(f"loi_points must be >= 2, got {self.loi_points}")
-            # Fuse /4 (up2, 64ch) + upsampled /8 (up3, 128ch) into dedicated line features.
+            # Fuse /4 + upsampled /8 features into dedicated line features.
             self.edge_proj = nn.Sequential(
-                ConvNormAct(64 + 128, self.edge_feat_dim, k=1, norm=norm),
+                ConvNormAct(edge_proj_in_ch, self.edge_feat_dim, k=1, norm=norm),
                 ConvNormAct(self.edge_feat_dim, self.edge_feat_dim, k=3, norm=norm),
             )
             self.register_buffer(
@@ -117,8 +218,49 @@ class HeatAdaptedNet(nn.Module):
                 nn.Linear(self.edge_hidden, 1),
             )
 
+            if self.edge_head == "transformer":
+                # B2 + B3: Two-stage top-K Edge Transformer + weight-sharing geom-only refinement.
+                freqs = torch.logspace(0.0, math.log10(128.0), self.geom_pe_freqs) * math.pi
+                self.register_buffer("geom_pe_freqs_buf", freqs, persistent=False)
+                # 3 points (pa, pb, mid) * 4 * num_freqs (sin/cos x, sin/cos y) + 8 scalar geom
+                geom_in_dim = 3 * 4 * self.geom_pe_freqs + 8
+                d_model = self.transformer_dim
+                self.geom_embed = nn.Sequential(
+                    nn.Linear(geom_in_dim, d_model),
+                    nn.LayerNorm(d_model),
+                    nn.GELU(),
+                    nn.Linear(d_model, d_model),
+                )
+                self.img_embed = nn.Sequential(
+                    nn.Linear(6 * self.edge_feat_dim, d_model),
+                    nn.LayerNorm(d_model),
+                    nn.GELU(),
+                    nn.Linear(d_model, d_model),
+                )
+                # Continuous simplex conditioning: [p * vis, (1 - p) * vis, 1 - vis]
+                self.cond_proj = nn.Linear(3, d_model)
+                # 0 = Stage 2 (image + geometry), 1 = Stage 3 (geometry-only refinement)
+                self.branch_embed = nn.Embedding(2, d_model)
+
+                enc_layer = nn.TransformerEncoderLayer(
+                    d_model=d_model,
+                    nhead=self.transformer_heads,
+                    dim_feedforward=self.transformer_ffn_dim,
+                    dropout=self.transformer_dropout,
+                    activation="gelu",
+                    batch_first=True,
+                    norm_first=True,
+                )
+                self.edge_transformer = nn.TransformerEncoder(
+                    enc_layer,
+                    num_layers=self.transformer_layers,
+                    norm=nn.LayerNorm(d_model),
+                    enable_nested_tensor=False,
+                )
+                self.edge_classifier = nn.Linear(d_model, 1)
+
     def arch_config(self) -> dict[str, Any]:
-        return {
+        cfg: dict[str, Any] = {
             "image_size": self.image_size,
             "edge_hidden": self.edge_hidden,
             "norm": self.norm_type,
@@ -126,6 +268,59 @@ class HeatAdaptedNet(nn.Module):
             "loi_points": self.loi_points,
             "edge_feat_dim": self.edge_feat_dim,
         }
+        if self.backbone_type != "unet" or self.edge_head == "transformer":
+            cfg.update(
+                {
+                    "backbone": self.backbone_type,
+                    "pretrained_backbone": self.pretrained_backbone,
+                    "fpn_dim": self.fpn_dim,
+                    "transformer_dim": self.transformer_dim,
+                    "transformer_heads": self.transformer_heads,
+                    "transformer_layers": self.transformer_layers,
+                    "transformer_ffn_dim": self.transformer_ffn_dim,
+                    "transformer_dropout": self.transformer_dropout,
+                    "stage2_k_mult": self.stage2_k_mult,
+                    "stage2_k_min": self.stage2_k_min,
+                    "stage2_k_max": self.stage2_k_max,
+                    "geom_pe_freqs": self.geom_pe_freqs,
+                    "refine_weight": self.refine_weight,
+                }
+            )
+        return cfg
+
+    def param_groups(
+        self,
+        base_lr: float,
+        *,
+        backbone_lr_mult: float = 0.1,
+        weight_decay: float = 1e-4,
+    ) -> list[dict[str, Any]]:
+        """Build optimizer param groups with ``backbone_lr_mult`` on pretrained ResNet-50."""
+        if self.backbone_type == "resnet50_fpn" and abs(float(backbone_lr_mult) - 1.0) > 1e-9:
+            backbone_ids = {id(p) for p in self.backbone.parameters()}
+            head_params = [p for p in self.parameters() if p.requires_grad and id(p) not in backbone_ids]
+            backbone_params = [p for p in self.backbone.parameters() if p.requires_grad]
+            groups: list[dict[str, Any]] = [
+                {"params": head_params, "lr": float(base_lr), "weight_decay": float(weight_decay), "name": "head"}
+            ]
+            if backbone_params:
+                groups.append(
+                    {
+                        "params": backbone_params,
+                        "lr": float(base_lr) * float(backbone_lr_mult),
+                        "weight_decay": float(weight_decay),
+                        "name": "backbone",
+                    }
+                )
+            return groups
+        return [
+            {
+                "params": [p for p in self.parameters() if p.requires_grad],
+                "lr": float(base_lr),
+                "weight_decay": float(weight_decay),
+                "name": "all",
+            }
+        ]
 
     @classmethod
     def from_checkpoint(
@@ -133,7 +328,7 @@ class HeatAdaptedNet(nn.Module):
         ckpt: dict[str, Any],
         device: torch.device | str | None = None,
     ) -> "HeatAdaptedNet":
-        """Reconstruct a legacy (v2/v3) or Track-A (v4a) model from a checkpoint dict."""
+        """Reconstruct a v2/v3 (legacy), v4a (Track A), or v4b (Track B) model from checkpoint."""
         state = ckpt["model"]
         arch = ckpt.get("arch")
         if isinstance(arch, dict):
@@ -141,13 +336,17 @@ class HeatAdaptedNet(nn.Module):
         else:
             args = ckpt.get("args", {}) or {}
             is_bn = any(k.endswith(".running_mean") for k in state)
+            is_r50 = any(k.startswith("backbone.") for k in state)
+            is_tf = any(k.startswith("edge_transformer.") for k in state)
             is_loi = any(k.startswith("edge_proj.") for k in state)
             edge_hidden = int(state["edge_mlp.0.weight"].shape[0])
+            inferred_head = "transformer" if is_tf else ("loi" if is_loi else "legacy")
             cfg = {
                 "image_size": int(args.get("image_size", 256)),
                 "edge_hidden": edge_hidden,
-                "norm": str(args.get("norm", "bn" if is_bn else "gn")),
-                "edge_head": str(args.get("edge_head", "loi" if is_loi else "legacy")),
+                "norm": str(args.get("norm", "gn" if is_r50 else ("bn" if is_bn else "gn"))),
+                "backbone": str(args.get("backbone", "resnet50_fpn" if is_r50 else "unet")),
+                "edge_head": str(args.get("edge_head", inferred_head)),
                 "loi_points": int(args.get("loi_points", 11)),
                 "edge_feat_dim": (
                     int(state["edge_proj.0.net.0.weight"].shape[0])
@@ -162,6 +361,19 @@ class HeatAdaptedNet(nn.Module):
             edge_head=str(cfg.get("edge_head", "legacy")),
             loi_points=int(cfg.get("loi_points", 11)),
             edge_feat_dim=int(cfg.get("edge_feat_dim", 64)),
+            backbone=str(cfg.get("backbone", "unet")),
+            pretrained_backbone=False,
+            fpn_dim=int(cfg.get("fpn_dim", 128)),
+            transformer_dim=int(cfg.get("transformer_dim", 256)),
+            transformer_heads=int(cfg.get("transformer_heads", 8)),
+            transformer_layers=int(cfg.get("transformer_layers", 4)),
+            transformer_ffn_dim=int(cfg.get("transformer_ffn_dim", 512)),
+            transformer_dropout=float(cfg.get("transformer_dropout", 0.1)),
+            stage2_k_mult=int(cfg.get("stage2_k_mult", 3)),
+            stage2_k_min=int(cfg.get("stage2_k_min", 256)),
+            stage2_k_max=int(cfg.get("stage2_k_max", 1024)),
+            geom_pe_freqs=int(cfg.get("geom_pe_freqs", 16)),
+            refine_weight=float(cfg.get("refine_weight", 0.35)),
         )
         model.load_state_dict(state, strict=True)
         if device is not None:
@@ -188,9 +400,45 @@ class HeatAdaptedNet(nn.Module):
             return logits, d2, d3
         return logits
 
+    def _forward_resnet50_fpn(self, images: torch.Tensor) -> dict[str, torch.Tensor]:
+        mean = self.img_mean.to(device=images.device, dtype=images.dtype)
+        std = self.img_std.to(device=images.device, dtype=images.dtype)
+        x = (images - mean) / std
+        b = self.backbone
+        c1 = b["relu"](b["bn1"](b["conv1"](x)))     # /2, 64ch
+        c2 = b["layer1"](b["maxpool"](c1))          # /4, 256ch
+        c3 = b["layer2"](c2)                        # /8, 512ch
+        c4 = b["layer3"](c3)                        # /16, 1024ch
+        c5 = b["layer4"](c4)                        # /32, 2048ch
+
+        p5 = self.fpn_smooth5(self.fpn_lat5(c5))
+        p4 = self.fpn_smooth4(
+            self.fpn_lat4(c4) + F.interpolate(p5, size=c4.shape[-2:], mode="bilinear", align_corners=False)
+        )
+        p3 = self.fpn_smooth3(
+            self.fpn_lat3(c3) + F.interpolate(p4, size=c3.shape[-2:], mode="bilinear", align_corners=False)
+        )
+        p2 = self.fpn_smooth2(
+            self.fpn_lat2(c2) + F.interpolate(p3, size=c2.shape[-2:], mode="bilinear", align_corners=False)
+        )
+
+        # Crisp /2 corner heatmap head using /4 FPN p2 + /2 stem c1.
+        p2_up = F.interpolate(p2, size=c1.shape[-2:], mode="bilinear", align_corners=False)
+        d1 = self.corner_dec(torch.cat([p2_up, c1], dim=1))
+        h_up = F.interpolate(d1, size=(self.image_size, self.image_size), mode="bilinear", align_corners=False)
+        logits = self.head(h_up)
+
+        # Crisp /4 edge feature map fusing /4 (p2) + upsampled /8 (p3).
+        p3_up = F.interpolate(p3, size=p2.shape[-2:], mode="bilinear", align_corners=False)
+        assert self.edge_proj is not None
+        edge_feat = self.edge_proj(torch.cat([p2, p3_up], dim=1))
+        return {"junction_logits": logits, "feat": edge_feat}
+
     def forward(self, images: torch.Tensor) -> dict[str, torch.Tensor]:
+        if self.backbone_type == "resnet50_fpn":
+            return self._forward_resnet50_fpn(images)
         e1, e2, e3, e4 = self.encode(images)
-        if self.edge_head == "loi":
+        if self.edge_head in ("loi", "transformer"):
             logits, d2, d3 = self.decode(e1, e2, e3, e4, return_maps=True)
             d3_up = F.interpolate(d3, size=d2.shape[-2:], mode="bilinear", align_corners=False)
             assert self.edge_proj is not None
@@ -210,29 +458,37 @@ class HeatAdaptedNet(nn.Module):
         sampled = F.grid_sample(feat, grid, align_corners=False, mode="bilinear")
         return sampled.view(c, -1).transpose(0, 1)
 
-    def _edge_logits_loi(
+    def _sinusoidal_pe_2d(self, xy_norm: torch.Tensor) -> torch.Tensor:
+        """Multi-frequency 2D sinusoidal PE for normalized coords in [0, 1] -> (N, 4*F)."""
+        # Compute trig in fp32 for bit-exact precision under bf16 AMP.
+        xy32 = xy_norm.float()
+        freqs = self.geom_pe_freqs_buf.to(device=xy32.device, dtype=torch.float32)  # (F,)
+        ang_x = xy32[:, 0:1] * freqs.unsqueeze(0)  # (N, F)
+        ang_y = xy32[:, 1:2] * freqs.unsqueeze(0)  # (N, F)
+        return torch.cat([ang_x.sin(), ang_x.cos(), ang_y.sin(), ang_y.cos()], dim=1)
+
+    def _extract_loi_and_geom(
         self,
         feat: torch.Tensor,
         corners_a: torch.Tensor,
         corners_b: torch.Tensor,
-    ) -> torch.Tensor:
-        """Order-symmetric along-edge LoI pooling over /4 + /8 fused features."""
-        if corners_a.shape[0] == 0:
-            return feat.new_zeros((0,))
-        # Canonicalize endpoint order by (y, x) so (A, B) and (B, A) are bit-identical.
-        swap = (corners_a[:, 1] > corners_b[:, 1]) | (
-            (corners_a[:, 1] == corners_b[:, 1]) & (corners_a[:, 0] > corners_b[:, 0])
-        )
-        pa = torch.where(swap.unsqueeze(1), corners_b, corners_a)
-        pb = torch.where(swap.unsqueeze(1), corners_a, corners_b)
+        *,
+        include_pe: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Extract canonical, order-symmetric LoI image features and edge geometry.
 
-        # Sample K points evenly spaced along segment pa -> pb.
-        t = self.loi_t.to(device=pa.device, dtype=pa.dtype)
+        All coordinate math runs in fp32 and starts from canonical ``(y, x)``
+        endpoint ordering so ``(A, B)`` and ``(B, A)`` produce bit-identical
+        outputs across every downstream stage.
+        """
+        pa, pb = _canonicalize_pairs(corners_a.float(), corners_b.float())
+
+        t = self.loi_t.to(device=pa.device, dtype=torch.float32)
         pts = pa.unsqueeze(1) + t * (pb - pa).unsqueeze(1)  # (N, K, 2)
         size = float(self.image_size)
         gx = ((pts[..., 0] + 0.5) / size) * 2.0 - 1.0
         gy = ((pts[..., 1] + 0.5) / size) * 2.0 - 1.0
-        grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)  # (1, N, K, 2)
+        grid = torch.stack([gx, gy], dim=-1).unsqueeze(0).to(dtype=feat.dtype)  # (1, N, K, 2)
         sampled = F.grid_sample(feat, grid, align_corners=False, mode="bilinear")  # (1, C, N, K)
         f = sampled.squeeze(0).permute(1, 0, 2)  # (N, C, K)
 
@@ -243,6 +499,10 @@ class HeatAdaptedNet(nn.Module):
         f_int_mean = f_int.mean(dim=-1)
         f_int_max = f_int.amax(dim=-1)
         f_int_min = f_int.amin(dim=-1)
+        img_vec = torch.cat(
+            [f_end_mean, f_end_diff, f_mid, f_int_mean, f_int_max, f_int_min],
+            dim=1,
+        )
 
         a = pa / size
         b = pb / size
@@ -252,34 +512,194 @@ class HeatAdaptedNet(nn.Module):
         dist2 = (delta * delta).sum(dim=1, keepdim=True).clamp_min(1e-12)
         length = dist2.sqrt()
         log_len = torch.log(length + 1e-3)
-        # Undirected orientation (cos 2θ, sin 2θ): smooth & invariant to flipping (A, B).
         cos_2t = (delta[:, 0:1] ** 2 - delta[:, 1:2] ** 2) / dist2
         sin_2t = (2.0 * delta[:, 0:1] * delta[:, 1:2]) / dist2
-
-        inp = torch.cat(
-            [
-                f_end_mean,
-                f_end_diff,
-                f_mid,
-                f_int_mean,
-                f_int_max,
-                f_int_min,
-                mid_xy,
-                abs_delta,
-                length,
-                log_len,
-                cos_2t,
-                sin_2t,
-            ],
+        scalar_geom = torch.cat(
+            [mid_xy, abs_delta, length, log_len, cos_2t, sin_2t],
             dim=1,
-        )
+        ).to(dtype=feat.dtype)
+
+        geom_pe: torch.Tensor | None = None
+        if include_pe:
+            pe_a = self._sinusoidal_pe_2d(a)
+            pe_b = self._sinusoidal_pe_2d(b)
+            pe_mid = self._sinusoidal_pe_2d(mid_xy)
+            geom_pe = torch.cat([pe_a, pe_b, pe_mid, scalar_geom.float()], dim=1).to(dtype=feat.dtype)
+        return img_vec, scalar_geom, geom_pe
+
+    def _edge_logits_loi(
+        self,
+        feat: torch.Tensor,
+        corners_a: torch.Tensor,
+        corners_b: torch.Tensor,
+    ) -> torch.Tensor:
+        """Order-symmetric along-edge LoI pooling over /4 + /8 fused features."""
+        if corners_a.shape[0] == 0:
+            return feat.new_zeros((0,))
+        img_vec, scalar_geom, _ = self._extract_loi_and_geom(feat, corners_a, corners_b, include_pe=False)
+        inp = torch.cat([img_vec, scalar_geom], dim=1)
         return self.edge_mlp(inp).squeeze(-1)
+
+    def stage2_budget(self, num_nodes: int | None, num_pairs: int) -> int:
+        """Compute Stage-2 top-K candidate budget: min(max(3*N, 256), 1024)."""
+        if num_pairs <= 0:
+            return 0
+        if num_nodes is None:
+            k = min(num_pairs, self.stage2_k_max)
+        else:
+            k = min(max(self.stage2_k_mult * int(num_nodes), self.stage2_k_min), self.stage2_k_max)
+        return min(num_pairs, k)
+
+    def forward_stage2(
+        self,
+        img_vec: torch.Tensor,
+        geom_in: torch.Tensor,
+        cond: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Stage 2 (B2): Image + Geometry Edge Transformer with edge-to-edge self-attention."""
+        if img_vec.shape[0] == 0:
+            return img_vec.new_zeros((0,))
+        k = img_vec.shape[0]
+        if cond is None:
+            cond = img_vec.new_zeros((k, 3))
+            cond[:, 2] = 1.0  # all unknown
+        branch_tok = self.branch_embed.weight[0].to(dtype=img_vec.dtype).unsqueeze(0)
+        tokens = (
+            self.geom_embed(geom_in)
+            + self.img_embed(img_vec)
+            + self.cond_proj(cond.to(dtype=img_vec.dtype))
+            + branch_tok
+        )
+        encoded = self.edge_transformer(tokens.unsqueeze(0)).squeeze(0)
+        return self.edge_classifier(encoded).squeeze(-1)
+
+    def forward_stage3(
+        self,
+        geom_in: torch.Tensor,
+        cond: torch.Tensor,
+    ) -> torch.Tensor:
+        """Stage 3 (B3): Weight-sharing geometry-only refinement pass (zero image features)."""
+        if geom_in.shape[0] == 0:
+            return geom_in.new_zeros((0,))
+        branch_tok = self.branch_embed.weight[1].to(dtype=geom_in.dtype).unsqueeze(0)
+        tokens = (
+            self.geom_embed(geom_in)
+            + self.cond_proj(cond.to(dtype=geom_in.dtype))
+            + branch_tok
+        )
+        encoded = self.edge_transformer(tokens.unsqueeze(0)).squeeze(0)
+        return self.edge_classifier(encoded).squeeze(-1)
+
+    @staticmethod
+    def build_stage3_cond(
+        s2_logits: torch.Tensor,
+        *,
+        high_thresh: float = 0.80,
+        low_thresh: float = 0.10,
+    ) -> torch.Tensor:
+        """Deterministic Stage-3 conditioning from Stage-2 probabilities.
+
+        Locks confident Stage-2 edges (``p >= high_thresh`` or ``p <= low_thresh``)
+        and marks ambiguous edges as unknown ``(0, 0, 1)`` so Stage 3 uses pure
+        geometry self-attention to close missing segments and suppress inconsistencies.
+        """
+        p_s2 = torch.sigmoid(s2_logits.float())
+        vis = ((p_s2 >= float(high_thresh)) | (p_s2 <= float(low_thresh))).float()
+        return torch.stack([p_s2 * vis, (1.0 - p_s2) * vis, 1.0 - vis], dim=-1)
+
+    def edge_logits_multistage(
+        self,
+        feat: torch.Tensor,
+        corners_a: torch.Tensor,
+        corners_b: torch.Tensor,
+        *,
+        num_nodes: int | None = None,
+        chunk_size: int = 16384,
+    ) -> dict[str, torch.Tensor]:
+        """Run full Track B 3-stage edge pipeline (Stage 1 -> top-K Stage 2 -> Stage 3)."""
+        assert feat.shape[0] == 1
+        m = int(corners_a.shape[0])
+        if m == 0:
+            empty = feat.new_zeros((0,))
+            empty_idx = torch.zeros((0,), dtype=torch.long, device=feat.device)
+            return {
+                "s1_logits": empty,
+                "s2_logits": empty,
+                "s3_logits": empty,
+                "final_logits": empty,
+                "top_idx": empty_idx,
+                "s2_top": empty,
+                "s3_top": empty,
+            }
+
+        # Stage 1: fast all-pairs LoI scorer (chunked if very large).
+        if m <= chunk_size:
+            img_vec, scalar_geom, geom_in = self._extract_loi_and_geom(
+                feat, corners_a, corners_b, include_pe=True
+            )
+            assert geom_in is not None
+            s1_logits = self.edge_mlp(torch.cat([img_vec, scalar_geom], dim=1)).squeeze(-1)
+            k = self.stage2_budget(num_nodes, m)
+            if k < m:
+                top_idx = torch.topk(s1_logits, k=k, largest=True, sorted=True).indices
+            else:
+                top_idx = torch.arange(m, device=feat.device, dtype=torch.long)
+            img_k = img_vec[top_idx]
+            geom_k = geom_in[top_idx]
+        else:
+            s1_parts = []
+            for start in range(0, m, chunk_size):
+                end = start + chunk_size
+                iv, sg, _ = self._extract_loi_and_geom(
+                    feat, corners_a[start:end], corners_b[start:end], include_pe=False
+                )
+                s1_parts.append(self.edge_mlp(torch.cat([iv, sg], dim=1)).squeeze(-1))
+            s1_logits = torch.cat(s1_parts, dim=0)
+            k = self.stage2_budget(num_nodes, m)
+            if k < m:
+                top_idx = torch.topk(s1_logits, k=k, largest=True, sorted=True).indices
+            else:
+                top_idx = torch.arange(m, device=feat.device, dtype=torch.long)
+            img_k, _, geom_k = self._extract_loi_and_geom(
+                feat, corners_a[top_idx], corners_b[top_idx], include_pe=True
+            )
+            assert geom_k is not None
+
+        # Stage 2: image + geometry Edge Transformer over top-K candidates.
+        s2_top = self.forward_stage2(img_k, geom_k)
+        # Stage 3: weight-sharing geometry-only refinement conditioned on Stage 2 probs.
+        cond_s3 = self.build_stage3_cond(s2_top)
+        s3_top = self.forward_stage3(geom_k, cond_s3)
+
+        w = float(self.refine_weight)
+        final_top = (1.0 - w) * s2_top + w * s3_top
+
+        prune_fill = -20.0
+        s2_full = s2_top.new_full((m,), prune_fill)
+        s3_full = s3_top.new_full((m,), prune_fill)
+        final_full = final_top.new_full((m,), prune_fill)
+        s2_full[top_idx] = s2_top
+        s3_full[top_idx] = s3_top
+        final_full[top_idx] = final_top
+
+        return {
+            "s1_logits": s1_logits,
+            "s2_logits": s2_full,
+            "s3_logits": s3_full,
+            "final_logits": final_full,
+            "top_idx": top_idx,
+            "s2_top": s2_top,
+            "s3_top": s3_top,
+        }
 
     def edge_logits(
         self,
         feat: torch.Tensor,
         corners_a: torch.Tensor,
         corners_b: torch.Tensor,
+        *,
+        num_nodes: int | None = None,
+        stage: str = "final",
     ) -> torch.Tensor:
         """Score candidate edges.
 
@@ -289,6 +709,12 @@ class HeatAdaptedNet(nn.Module):
         assert feat.shape[0] == 1
         if corners_a.shape[0] == 0:
             return feat.new_zeros((0,))
+        if self.edge_head == "transformer":
+            ms = self.edge_logits_multistage(feat, corners_a, corners_b, num_nodes=num_nodes)
+            key = f"{stage}_logits"
+            if key not in ms:
+                raise ValueError(f"Unsupported stage={stage!r}; expected 'final', 's1', 's2', or 's3'")
+            return ms[key]
         if self.edge_head == "loi":
             return self._edge_logits_loi(feat, corners_a, corners_b)
         fa = self._sample_feat(feat, corners_a)
@@ -324,6 +750,8 @@ def focal_heatmap_loss(
     When ``density_reweight`` is True, denser neighbourhoods receive a higher
     weight (fixed sign vs the inverted v3 ``dens^(-p)`` bug).
     """
+    logits = logits.float()
+    target = target.float()
     prob = torch.sigmoid(logits)
     eps = 1e-6
     pos = target.gt(0.5).float()
@@ -388,13 +816,14 @@ def score_edges(
     max_len_frac: float | None = None,
     crossing_nms: bool = False,
     chunk_size: int = 16384,
+    edge_stage: str = "final",
 ) -> list[list[int]]:
     """Vectorized all-pairs edge scoring with distance gating and optional crossing NMS."""
     n = int(corners.shape[0])
     if n < 2:
         return []
     if max_len_frac is None:
-        max_len_frac = 0.55 if model.edge_head == "loi" else 0.65
+        max_len_frac = 0.55 if model.edge_head in ("loi", "transformer") else 0.65
     max_len = float(max_len_frac) * float(model.image_size)
 
     ii, jj = torch.triu_indices(n, n, offset=1, device=corners.device)
@@ -406,13 +835,19 @@ def score_edges(
 
     ca = corners[ii]
     cb = corners[jj]
-    if ii.numel() <= chunk_size:
-        probs = torch.sigmoid(model.edge_logits(feat, ca, cb))
+    if model.edge_head == "transformer":
+        ms = model.edge_logits_multistage(feat, ca, cb, num_nodes=n, chunk_size=chunk_size)
+        key = f"{edge_stage}_logits"
+        if key not in ms:
+            raise ValueError(f"Unsupported edge_stage={edge_stage!r}")
+        probs = torch.sigmoid(ms[key].float())
+    elif ii.numel() <= chunk_size:
+        probs = torch.sigmoid(model.edge_logits(feat, ca, cb).float())
     else:
         parts = []
         for start in range(0, int(ii.numel()), chunk_size):
             end = start + chunk_size
-            parts.append(torch.sigmoid(model.edge_logits(feat, ca[start:end], cb[start:end])))
+            parts.append(torch.sigmoid(model.edge_logits(feat, ca[start:end], cb[start:end]).float()))
         probs = torch.cat(parts, dim=0)
 
     sel = probs >= float(thresh)
