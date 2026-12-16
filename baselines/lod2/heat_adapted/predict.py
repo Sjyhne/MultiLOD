@@ -26,7 +26,7 @@ from baselines.common.pointcloud import list_surfaceclass_tiles, load_points_in_
 from baselines.common.projection import ImageView, build_image_view
 from baselines.common.tile_graph import NODE_BOUNDARY, NODE_INTERIOR
 from baselines.lod2.heat_adapted.geometry import aerial_unproject_to_z, full_image_xy_from_crop
-from baselines.lod2.heat_adapted.model import HeatAdaptedNet, nms_peaks
+from baselines.lod2.heat_adapted.model import HeatAdaptedNet, nms_peaks, score_edges
 
 
 def _tools():
@@ -59,30 +59,15 @@ def _lift_z_from_points(
     return float(np.median(pts[keep, 2]))
 
 
-def _score_edges(model: HeatAdaptedNet, feat: torch.Tensor, corners: torch.Tensor, thresh: float) -> list[list[int]]:
-    n = corners.shape[0]
-    if n < 2:
-        return []
-    pairs_a = []
-    pairs_b = []
-    index_pairs = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            # limit to geometrically plausible lengths in pixels
-            if torch.linalg.norm(corners[i] - corners[j]) > 0.65 * model.image_size:
-                continue
-            pairs_a.append(corners[i])
-            pairs_b.append(corners[j])
-            index_pairs.append((i, j))
-    if not pairs_a:
-        return []
-    logits = model.edge_logits(feat, torch.stack(pairs_a), torch.stack(pairs_b))
-    probs = torch.sigmoid(logits)
-    edges = []
-    for p, (i, j) in zip(probs.tolist(), index_pairs):
-        if p >= thresh:
-            edges.append([i, j])
-    return edges
+def _score_edges(
+    model: HeatAdaptedNet,
+    feat: torch.Tensor,
+    corners: torch.Tensor,
+    thresh: float,
+    *,
+    crossing_nms: bool = True,
+) -> list[list[int]]:
+    return score_edges(model, feat, corners, thresh, crossing_nms=crossing_nms)
 
 
 def _effective_peak_thresh(heat_map: torch.Tensor, peak_thresh: float, rel_frac: float) -> float:
@@ -103,9 +88,10 @@ def predict_building(
     device: torch.device,
     peak_thresh: float,
     edge_thresh: float,
-    topk: int = 128,
+    topk: int = 350,
     nms_kernel: int = 5,
     rel_frac: float = 0.0,
+    crossing_nms: bool = True,
 ) -> dict:
     view = build_image_view(city_dir, building_id, image_size=model.image_size)
     image = torch.from_numpy(
@@ -127,7 +113,7 @@ def predict_building(
     if interior.shape[0] == 0:
         return {"nodes_xyz": [], "edges": [], "n_boundary_peaks": int(_boundary.shape[0])}
 
-    edges_idx = _score_edges(model, out["feat"], interior, edge_thresh)
+    edges_idx = _score_edges(model, out["feat"], interior, edge_thresh, crossing_nms=crossing_nms)
 
     mp = _tools()
     settings = mp.load_json(city_dir / "settings.json")
@@ -200,11 +186,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", required=True, choices=("train", "val", "test"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=None)
-    # Defaults from experiments/heat_decode_sweep on checkpoints/run_gpu_mb/best.pt
-    parser.add_argument("--peak-thresh", type=float, default=0.35)
-    parser.add_argument("--edge-thresh", type=float, default=0.85)
-    parser.add_argument("--topk", type=int, default=128)
+    # Defaults updated for v4a (topk=350 + crossing-edge NMS)
+    parser.add_argument("--peak-thresh", type=float, default=0.30)
+    parser.add_argument("--edge-thresh", type=float, default=0.50)
+    parser.add_argument("--topk", type=int, default=350)
     parser.add_argument("--nms-kernel", type=int, default=5)
+    parser.add_argument("--crossing-nms", dest="crossing_nms", action="store_true", default=True)
+    parser.add_argument("--no-crossing-nms", dest="crossing_nms", action="store_false")
     parser.add_argument(
         "--rel-frac",
         type=float,
@@ -216,9 +204,7 @@ def main(argv: list[str] | None = None) -> int:
 
     device = torch.device(args.device)
     ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
-    image_size = int(ckpt.get("args", {}).get("image_size", 256))
-    model = HeatAdaptedNet(image_size=image_size).to(device)
-    model.load_state_dict(ckpt["model"])
+    model = HeatAdaptedNet.from_checkpoint(ckpt, device=device)
     model.eval()
 
     structure_cache: dict[str, dict] = {}
@@ -243,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
                 topk=args.topk,
                 nms_kernel=args.nms_kernel,
                 rel_frac=args.rel_frac,
+                crossing_nms=args.crossing_nms,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"WARN {city}/{building_id}: {exc}", file=sys.stderr)
