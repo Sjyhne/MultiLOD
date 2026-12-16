@@ -47,10 +47,7 @@ def _find_files(cache_dir: Path, building_ids: set[str]) -> dict[str, str]:
 
 def _load_model(path: Path, device: torch.device) -> tuple[HeatAdaptedNet, dict]:
     ckpt = torch.load(path, map_location=device, weights_only=False)
-    size = int(ckpt.get("args", {}).get("image_size", 256))
-    # v1 ckpts predate the edge geometry features: skip silently via strict load.
-    model = HeatAdaptedNet(image_size=size).to(device)
-    model.load_state_dict(ckpt["model"])
+    model = HeatAdaptedNet.from_checkpoint(ckpt, device=device)
     model.eval()
     return model, ckpt
 
@@ -133,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--topk", type=int, default=128)
     ap.add_argument("--nms", type=int, default=5)
     ap.add_argument("--rel-frac", type=float, default=0.0)
-    ap.add_argument("--edge-sweep", type=float, nargs="*", default=[0.5, 0.65, 0.75, 0.85, 0.9])
+    ap.add_argument("--crossing-nms", action="store_true", help="Enable greedy crossing-edge NMS during decode.")
+    ap.add_argument("--edge-sweep", type=float, nargs="*", default=[0.35, 0.5, 0.65, 0.75, 0.85, 0.9])
     ap.add_argument("--dist-thresh-px", type=float, default=5.0)
     ap.add_argument(
         "--tune",
@@ -161,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         files.update(_find_files(args.cache_dir, extra))
     decode = dict(
         peak_thresh=args.peak, edge_thresh=args.edge, topk=args.topk,
-        nms_kernel=args.nms, rel_frac=args.rel_frac,
+        nms_kernel=args.nms, rel_frac=args.rel_frac, crossing_nms=args.crossing_nms,
     )
 
     results: dict[str, dict] = {}
@@ -197,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.tune:
             best_row = None
             for peak in (0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50):
-                for et in (0.5, 0.65, 0.75, 0.85, 0.9):
+                for et in (0.30, 0.40, 0.50, 0.65, 0.75, 0.85, 0.90):
                     d3 = {**decode, "peak_thresh": peak, "edge_thresh": et}
                     summ = _summarise([_score_tile(model, samples[b], d3, args.dist_thresh_px)[0] for b in score_ids])
                     score = 0.55 * summ["micro_node_f1"] + 0.45 * summ["micro_edge_f1"]

@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw
 
 from baselines.common.metrics import roof_graph_metrics
 from baselines.common.tile_graph import NODE_INTERIOR
-from baselines.lod2.heat_adapted.model import HeatAdaptedNet, nms_peaks
+from baselines.lod2.heat_adapted.model import HeatAdaptedNet, nms_peaks, score_edges
 
 
 def _score_edges(
@@ -27,25 +27,17 @@ def _score_edges(
     feat: torch.Tensor,
     corners: torch.Tensor,
     thresh: float,
-    max_len_frac: float = 0.65,
+    max_len_frac: float | None = None,
+    crossing_nms: bool = False,
 ) -> list[list[int]]:
-    n = corners.shape[0]
-    if n < 2:
-        return []
-    pairs_a, pairs_b, index_pairs = [], [], []
-    max_len = max_len_frac * model.image_size
-    for i in range(n):
-        for j in range(i + 1, n):
-            if torch.linalg.norm(corners[i] - corners[j]) > max_len:
-                continue
-            pairs_a.append(corners[i])
-            pairs_b.append(corners[j])
-            index_pairs.append((i, j))
-    if not pairs_a:
-        return []
-    logits = model.edge_logits(feat, torch.stack(pairs_a), torch.stack(pairs_b))
-    probs = torch.sigmoid(logits)
-    return [[i, j] for p, (i, j) in zip(probs.tolist(), index_pairs) if p >= thresh]
+    return score_edges(
+        model,
+        feat,
+        corners,
+        thresh,
+        max_len_frac=max_len_frac,
+        crossing_nms=crossing_nms,
+    )
 
 
 def _interior_gt(sample: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -73,6 +65,7 @@ def decode_setting(
     topk: int,
     nms_kernel: int,
     rel_frac: float,
+    crossing_nms: bool = False,
 ) -> tuple[np.ndarray, list[list[int]], float]:
     """Return pred interior corners (K,2), edges, and effective peak threshold."""
     h_int = heat[NODE_INTERIOR]
@@ -84,7 +77,7 @@ def decode_setting(
     corners = nms_peaks(h_int, threshold=thr, nms_kernel=int(nms_kernel), topk=int(topk))
     if corners.shape[0] == 0:
         return np.zeros((0, 2), dtype=np.float64), [], thr
-    edges = _score_edges(model, feat, corners, float(edge_thresh))
+    edges = _score_edges(model, feat, corners, float(edge_thresh), crossing_nms=crossing_nms)
     return corners.detach().cpu().numpy().astype(np.float64), edges, thr
 
 
@@ -258,9 +251,7 @@ def main(argv: list[str] | None = None) -> int:
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
-    image_size = int(ckpt.get("args", {}).get("image_size", 256))
-    model = HeatAdaptedNet(image_size=image_size).to(device)
-    model.load_state_dict(ckpt["model"])
+    model = HeatAdaptedNet.from_checkpoint(ckpt, device=device)
     model.eval()
 
     # Load samples + one forward each (keep heat/feat on device for decode sweep)
