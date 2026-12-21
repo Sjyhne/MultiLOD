@@ -18,7 +18,7 @@ import torch
 from PIL import Image, ImageDraw
 
 from baselines.common.metrics import roof_graph_metrics
-from baselines.common.tile_graph import NODE_INTERIOR
+from baselines.common.tile_graph import NODE_BOUNDARY, NODE_INTERIOR
 from baselines.lod2.heat_adapted.model import HeatAdaptedNet, nms_peaks, score_edges
 
 
@@ -55,6 +55,22 @@ def _interior_gt(sample: dict) -> tuple[np.ndarray, np.ndarray]:
     return gt_nodes, np.asarray(gt_edges, dtype=np.int64)
 
 
+def _full_gt(sample: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """All clipped-graph nodes/edges (interior + ``NODE_BOUNDARY`` stubs)."""
+    nodes = sample["nodes_xy"].numpy().astype(np.float64)
+    kinds = sample["node_kind"].numpy().astype(np.int64)
+    edges = sample["edges"].numpy().astype(np.int64)
+    if edges.ndim != 2 or edges.shape[1] != 2:
+        edges = np.zeros((0, 2), dtype=np.int64)
+    return nodes, edges, kinds
+
+
+def _peak_thresh(heat_map: torch.Tensor, peak_thresh: float, rel_frac: float) -> float:
+    if rel_frac > 0:
+        return max(float(peak_thresh), float(heat_map.max().item()) * float(rel_frac))
+    return float(peak_thresh)
+
+
 def decode_setting(
     model: HeatAdaptedNet,
     heat: torch.Tensor,
@@ -69,16 +85,55 @@ def decode_setting(
 ) -> tuple[np.ndarray, list[list[int]], float]:
     """Return pred interior corners (K,2), edges, and effective peak threshold."""
     h_int = heat[NODE_INTERIOR]
-    hmax = float(h_int.max().item())
-    if rel_frac > 0:
-        thr = max(float(peak_thresh), hmax * float(rel_frac))
-    else:
-        thr = float(peak_thresh)
+    thr = _peak_thresh(h_int, peak_thresh, rel_frac)
     corners = nms_peaks(h_int, threshold=thr, nms_kernel=int(nms_kernel), topk=int(topk))
     if corners.shape[0] == 0:
         return np.zeros((0, 2), dtype=np.float64), [], thr
     edges = _score_edges(model, feat, corners, float(edge_thresh), crossing_nms=crossing_nms)
     return corners.detach().cpu().numpy().astype(np.float64), edges, thr
+
+
+def decode_setting_full(
+    model: HeatAdaptedNet,
+    heat: torch.Tensor,
+    feat: torch.Tensor,
+    *,
+    peak_thresh: float,
+    edge_thresh: float,
+    topk: int,
+    nms_kernel: int,
+    rel_frac: float,
+    crossing_nms: bool = False,
+) -> tuple[np.ndarray, list[list[int]], float, np.ndarray]:
+    """NMS interior + boundary heatmaps, concat peaks, score edges on the union.
+
+    Returns ``(corners_xy, edges, interior_peak_thresh, pred_kinds)`` where
+    ``pred_kinds[i]`` is ``NODE_INTERIOR`` or ``NODE_BOUNDARY``.
+    """
+    h_int = heat[NODE_INTERIOR]
+    h_bnd = heat[NODE_BOUNDARY]
+    thr_int = _peak_thresh(h_int, peak_thresh, rel_frac)
+    if rel_frac > 0:
+        thr_bnd = max(float(peak_thresh), float(h_bnd.max().item()) * 0.9)
+    else:
+        thr_bnd = float(peak_thresh)
+    interior = nms_peaks(h_int, threshold=thr_int, nms_kernel=int(nms_kernel), topk=int(topk))
+    boundary = nms_peaks(h_bnd, threshold=thr_bnd, nms_kernel=int(nms_kernel), topk=int(topk))
+    parts: list[torch.Tensor] = []
+    kinds: list[int] = []
+    if interior.shape[0] > 0:
+        parts.append(interior)
+        kinds.extend([NODE_INTERIOR] * int(interior.shape[0]))
+    if boundary.shape[0] > 0:
+        parts.append(boundary)
+        kinds.extend([NODE_BOUNDARY] * int(boundary.shape[0]))
+    if not parts:
+        empty = np.zeros((0, 2), dtype=np.float64)
+        return empty, [], thr_int, np.zeros((0,), dtype=np.int64)
+    corners = torch.cat(parts, dim=0)
+    edges = _score_edges(model, feat, corners, float(edge_thresh), crossing_nms=crossing_nms)
+    pred_kinds = np.asarray(kinds, dtype=np.int64)
+    return corners.detach().cpu().numpy().astype(np.float64), edges, thr_int, pred_kinds
 
 
 def _hydrate_manifest_entry(entry: dict, cache_dir: Path | None) -> dict:
