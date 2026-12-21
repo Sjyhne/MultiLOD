@@ -451,7 +451,7 @@ def choose_best_aerial_image(
         center_distance = math.hypot(cx - width / 2.0, cy - height / 2.0)
         scored.append((fraction, -center_distance, bbox_area(bbox), image_id))
     if not scored:
-        raise SystemExit("No aerial image contains projected outline vertices for this building")
+        raise RuntimeError("No aerial image contains projected outline vertices for this building")
     return max(scored)[3]
 
 

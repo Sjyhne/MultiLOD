@@ -1,0 +1,110 @@
+fwd 38448 n_gt=67 e_gt=77 nb=7 hmax=0.782
+fwd 809541 n_gt=98 e_gt=109 nb=9 hmax=0.838
+fwd 814258 n_gt=19 e_gt=17 nb=3 hmax=0.858
+fwd 38361 n_gt=26 e_gt=31 nb=3 hmax=0.721
+fwd 38486 n_gt=35 e_gt=30 nb=8 hmax=0.870
+fwd 38507 n_gt=13 e_gt=9 nb=4 hmax=0.701
+fwd 38541 n_gt=88 e_gt=84 nb=6 hmax=0.756
+fwd 43245 n_gt=172 e_gt=206 nb=5 hmax=0.708
+fwd 408748 n_gt=67 e_gt=70 nb=5 hmax=0.781
+fwd 669371 n_gt=63 e_gt=80 nb=6 hmax=0.829
+fwd 691665 n_gt=57 e_gt=77 nb=6 hmax=0.730
+fwd 814249 n_gt=191 e_gt=229 nb=5 hmax=0.818
+fwd 821366 n_gt=124 e_gt=135 nb=11 hmax=0.820
+fwd 821387 n_gt=117 e_gt=131 nb=8 hmax=0.776
+fwd 822925 n_gt=91 e_gt=104 nb=6 hmax=0.774
+fwd 822926 n_gt=23 e_gt=25 nb=4 hmax=0.675
+fwd 823132 n_gt=64 e_gt=80 nb=7 hmax=0.850
+fwd 823187 n_gt=97 e_gt=115 nb=6 hmax=0.834
+fwd 823323 n_gt=337 e_gt=426 nb=7 hmax=0.823
+fwd 823814 n_gt=330 e_gt=369 nb=9 hmax=0.810
+fwd 823820 n_gt=241 e_gt=316 nb=7 hmax=0.823
+fwd 829666 n_gt=64 e_gt=68 nb=8 hmax=0.784
+fwd 830078 n_gt=82 e_gt=99 nb=6 hmax=0.770
+fwd 830468 n_gt=104 e_gt=123 nb=4 hmax=0.792
+fwd 830477 n_gt=291 e_gt=366 nb=13 hmax=0.790
+fwd 831343 n_gt=106 e_gt=124 nb=8 hmax=0.786
+fwd 833130 n_gt=30 e_gt=33 nb=4 hmax=0.779
+fwd 833133 n_gt=67 e_gt=69 nb=4 hmax=0.867
+fwd 833157 n_gt=81 e_gt=80 nb=6 hmax=0.783
+fwd 837819 n_gt=201 e_gt=238 nb=8 hmax=0.838
+fwd 838869 n_gt=73 e_gt=83 nb=6 hmax=0.911
+fwd 838879 n_gt=100 e_gt=103 nb=10 hmax=0.737
+fwd 840998 n_gt=68 e_gt=68 nb=4 hmax=0.701
+fwd 845217 n_gt=141 e_gt=162 nb=11 hmax=0.850
+fwd 845307 n_gt=96 e_gt=109 nb=7 hmax=0.841
+fwd 846973 n_gt=92 e_gt=100 nb=8 hmax=0.933
+fwd 847923 n_gt=66 e_gt=76 nb=4 hmax=0.819
+fwd 848143 n_gt=125 e_gt=145 nb=6 hmax=0.783
+fwd 848167 n_gt=70 e_gt=72 nb=5 hmax=0.669
+fwd 849739 n_gt=75 e_gt=82 nb=5 hmax=0.781
+fwd 851309 n_gt=68 e_gt=84 nb=3 hmax=0.809
+fwd 853151 n_gt=131 e_gt=158 nb=7 hmax=0.754
+Stage1 configs: 420
+[stage1_nodes] 1/420 score=0.1751 nF1=0.260 eF1=0.071 peak=0.05 topk=24 nms=3 rel=0.0 edge=0.5
+[stage1_nodes] 50/420 score=0.1614 nF1=0.241 eF1=0.064 peak=0.05 topk=128 nms=3 rel=0.7 edge=0.5
+[stage1_nodes] 100/420 score=0.2364 nF1=0.374 eF1=0.069 peak=0.1 topk=96 nms=5 rel=0.0 edge=0.5
+[stage1_nodes] 150/420 score=0.0605 nF1=0.095 eF1=0.018 peak=0.15 topk=64 nms=5 rel=0.85 edge=0.5
+[stage1_nodes] 200/420 score=0.1597 nF1=0.238 eF1=0.064 peak=0.2 topk=48 nms=7 rel=0.7 edge=0.5
+[stage1_nodes] 250/420 score=0.1755 nF1=0.260 eF1=0.073 peak=0.25 topk=24 nms=9 rel=0.0 edge=0.5
+[stage1_nodes] 300/420 score=0.0605 nF1=0.095 eF1=0.018 peak=0.25 topk=128 nms=9 rel=0.85 edge=0.5
+[stage1_nodes] 350/420 score=0.1614 nF1=0.241 eF1=0.064 peak=0.35 topk=128 nms=3 rel=0.7 edge=0.5
+[stage1_nodes] 400/420 score=0.2083 nF1=0.306 eF1=0.089 peak=0.5 topk=96 nms=5 rel=0.0 edge=0.5
+Stage2 configs: 64 from 8 node seeds
+[stage2_edges] 1/64 score=0.2441 nF1=0.392 eF1=0.063 peak=0.35 topk=128 nms=5 rel=0.0 edge=0.25
+[stage2_edges] 50/64 score=0.2431 nF1=0.379 eF1=0.077 peak=0.35 topk=128 nms=9 rel=0.0 edge=0.35
+[baseline:predict_cli_default] 1/1 score=0.0605 nF1=0.095 eF1=0.018 peak=0.3 topk=32 nms=5 rel=0.85 edge=0.65
+[baseline:config_yaml] 1/1 score=0.0606 nF1=0.095 eF1=0.018 peak=0.25 topk=32 nms=5 rel=0.85 edge=0.45
+[baseline:abs_peak_wide_topk] 1/1 score=0.2102 nF1=0.347 eF1=0.043 peak=0.25 topk=150 nms=5 rel=0.0 edge=0.45
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__38448.png
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__809541.png
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__814258.png
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__38361.png
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__38486.png
+overlay rank0_p0.35_e0.85_k128_nms3_rel0.0__38507.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__38448.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__809541.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__814258.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__38361.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__38486.png
+overlay rank1_p0.35_e0.85_k128_nms5_rel0.0__38507.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__38448.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__809541.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__814258.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__38361.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__38486.png
+overlay rank2_p0.35_e0.75_k128_nms5_rel0.0__38507.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__38448.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__809541.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__814258.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__38361.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__38486.png
+overlay rank3_p0.35_e0.85_k128_nms7_rel0.0__38507.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__38448.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__809541.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__814258.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__38361.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__38486.png
+overlay rank4_p0.35_e0.75_k128_nms3_rel0.0__38507.png
+BEST {
+  "peak_thresh": 0.35,
+  "edge_thresh": 0.85,
+  "topk": 128,
+  "nms_kernel": 3,
+  "rel_frac": 0.0,
+  "tag": "stage2_edges",
+  "micro_node_f1": 0.393763148125232,
+  "micro_edge_f1": 0.10342205323193916,
+  "micro_node_precision": 0.4382920110192837,
+  "micro_node_recall": 0.35744776454729277,
+  "micro_edge_precision": 0.08805755395683454,
+  "micro_edge_recall": 0.12528147389969294,
+  "mean_node_f1": 0.3968483389713725,
+  "mean_edge_f1": 0.10400202097227451,
+  "mean_pred_nodes": 86.42857142857143,
+  "mean_gt_nodes": 105.97619047619048,
+  "mean_pred_edges": 165.47619047619048,
+  "mean_gt_edges": 122.9047619047619,
+  "density_ratio": 0.81554706807459,
+  "score": 0.26310965542325027
+}
