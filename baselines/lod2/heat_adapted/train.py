@@ -256,100 +256,131 @@ def _connected_components(n: int, edges: list[tuple[int, int]]) -> list[int]:
     return [find(i) for i in range(n)]
 
 
+_MINER_MAX_PAIRS = 8000
+
+
+def _mine_negative_indices(
+    nodes: torch.Tensor,
+    edges_idx: torch.Tensor,
+    *,
+    target_neg: int,
+    hard_frac: float = 0.4,
+    generator: torch.Generator | None = None,
+    max_pairs: int = _MINER_MAX_PAIRS,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Vectorized hard + random negative mining on CPU tensors.
+
+    Hard candidates: same connected component, not a GT edge, preferring
+    short / length-matched chords. Scoring is done with tensor ops on all
+    candidate pairs at once (no per-pair Python loop, no device syncs). The
+    remainder is filled with unique random non-edges drawn in batches from
+    ``generator`` (global torch RNG when ``None``).
+
+    Returns ``(ia, ib, is_hard)`` index tensors into ``nodes``.
+    """
+    n = int(nodes.shape[0])
+    empty_idx = torch.zeros((0,), dtype=torch.long)
+    empty_flag = torch.zeros((0,), dtype=torch.bool)
+    if n < 2 or target_neg <= 0:
+        return empty_idx, empty_idx, empty_flag
+
+    nodes = nodes.detach()
+    adj = torch.zeros((n, n), dtype=torch.bool)
+    median_len = 32.0
+    comps = torch.arange(n)
+    if edges_idx.numel():
+        ea = edges_idx[:, 0].long()
+        eb = edges_idx[:, 1].long()
+        valid = (ea >= 0) & (ea < n) & (eb >= 0) & (eb < n)
+        ea, eb = ea[valid], eb[valid]
+        if ea.numel():
+            adj[ea, eb] = True
+            adj[eb, ea] = True
+            pos_lengths = torch.linalg.norm(nodes[ea] - nodes[eb], dim=1)
+            median_len = float(np.median(pos_lengths.double().numpy()))
+            comps = torch.tensor(
+                _connected_components(n, list(zip(ea.tolist(), eb.tolist()))), dtype=torch.long
+            )
+
+    total_pairs = n * (n - 1) // 2
+    if total_pairs <= max_pairs:
+        pi, pj = torch.triu_indices(n, n, offset=1)
+    else:
+        ri = torch.randint(0, n, (max_pairs,), generator=generator)
+        rj = torch.randint(0, n, (max_pairs,), generator=generator)
+        ok = ri != rj
+        lo = torch.minimum(ri, rj)[ok]
+        hi = torch.maximum(ri, rj)[ok]
+        uniq = torch.unique(lo * n + hi)
+        pi, pj = uniq // n, uniq % n
+    keep = ~adj[pi, pj]
+    pi, pj = pi[keep], pj[keep]
+
+    n_hard = min(int(round(target_neg * hard_frac)), int(pi.numel()))
+    if n_hard > 0:
+        d = torch.linalg.norm(nodes[pi] - nodes[pj], dim=1).double()
+        same = (comps[pi] == comps[pj]).double()
+        length_match = torch.exp(-(d - median_len).abs() / max(median_len, 1.0))
+        short_bonus = torch.exp(-d / max(median_len * 1.5, 1.0))
+        score = 2.0 * same * short_bonus + length_match + 0.15 * same
+        order = np.lexsort((pj.numpy(), pi.numpy(), score.numpy()))[::-1][:n_hard]
+        order = torch.from_numpy(np.ascontiguousarray(order))
+        hard_a, hard_b = pi[order], pj[order]
+    else:
+        hard_a = hard_b = empty_idx
+    ia_parts, ib_parts = [hard_a], [hard_b]
+    flags = [torch.ones((hard_a.numel(),), dtype=torch.bool)]
+    taken = torch.minimum(hard_a, hard_b) * n + torch.maximum(hard_a, hard_b)
+
+    need = target_neg - int(hard_a.numel())
+    budget = target_neg * 40
+    while need > 0 and budget > 0:
+        m = min(budget, max(32, need * 4))
+        budget -= m
+        ri = torch.randint(0, n, (m,), generator=generator)
+        rj = torch.randint(0, n, (m,), generator=generator)
+        ok = (ri != rj) & ~adj[ri, rj]
+        ri, rj = ri[ok], rj[ok]
+        if ri.numel() == 0:
+            continue
+        key = torch.minimum(ri, rj) * n + torch.maximum(ri, rj)
+        fresh = ~torch.isin(key, taken)
+        ri, rj, key = ri[fresh], rj[fresh], key[fresh]
+        if ri.numel() == 0:
+            continue
+        uniq, inv = torch.unique(key, return_inverse=True)
+        first = torch.full((uniq.numel(),), ri.numel(), dtype=torch.long)
+        first = first.scatter_reduce(0, inv, torch.arange(ri.numel()), reduce="amin")
+        sel = torch.sort(first).values[:need]
+        ri, rj, key = ri[sel], rj[sel], key[sel]
+        ia_parts.append(ri)
+        ib_parts.append(rj)
+        flags.append(torch.zeros((ri.numel(),), dtype=torch.bool))
+        taken = torch.cat([taken, key])
+        need -= int(ri.numel())
+
+    return torch.cat(ia_parts), torch.cat(ib_parts), torch.cat(flags)
+
+
 def _hard_negative_pairs(
     nodes: torch.Tensor,
     edges_idx: torch.Tensor,
     *,
     target_neg: int,
     hard_frac: float = 0.4,
+    generator: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Mine hard non-edges among GT corners + fill with random negatives.
+    """Coordinate-returning wrapper around :func:`_mine_negative_indices`.
 
-    Hard candidates: same connected component, not a GT edge, preferring
-    short / length-matched chords (diagonals / near-miss ridges).
-
-    Returns ``(na, nb, is_hard)`` where ``is_hard`` marks the hard subset
-    (v3: lower hard_frac than v2 to avoid under-connected graphs).
+    Returns ``(na, nb, is_hard)`` on ``nodes.device``; mining itself runs on CPU.
     """
-    n = int(nodes.shape[0])
-    empty = nodes.new_zeros((0, 2))
-    empty_flag = nodes.new_zeros((0,), dtype=torch.bool)
-    if n < 2 or target_neg <= 0:
-        return empty, empty, empty_flag
-
-    gt_set: set[frozenset[int]] = set()
-    edge_list: list[tuple[int, int]] = []
-    pos_lengths: list[float] = []
-    if edges_idx.numel():
-        for a, b in edges_idx.tolist():
-            ia, ib = int(a), int(b)
-            gt_set.add(frozenset((ia, ib)))
-            edge_list.append((ia, ib))
-            pos_lengths.append(float(torch.linalg.norm(nodes[ia] - nodes[ib]).item()))
-
-    comps = _connected_components(n, edge_list)
-    median_len = float(np.median(pos_lengths)) if pos_lengths else 32.0
-
-    # Score all non-edge pairs (cap for dense tiles).
-    candidates: list[tuple[float, int, int]] = []
-    max_pairs = min(n * (n - 1) // 2, 8000)
-    # Prefer sampling neighborhood by distance for dense n
-    if n * (n - 1) // 2 <= max_pairs:
-        pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
-    else:
-        rng = np.random.default_rng()
-        pairs = []
-        seen: set[frozenset[int]] = set()
-        for _ in range(max_pairs):
-            i = int(rng.integers(0, n))
-            j = int(rng.integers(0, n))
-            if i == j:
-                continue
-            key = frozenset((i, j))
-            if key in seen or key in gt_set:
-                continue
-            seen.add(key)
-            pairs.append((min(i, j), max(i, j)))
-
-    for i, j in pairs:
-        key = frozenset((i, j))
-        if key in gt_set:
-            continue
-        d = float(torch.linalg.norm(nodes[i] - nodes[j]).item())
-        # Prefer same-component short chords and length-matched non-edges
-        same = 1.0 if comps[i] == comps[j] else 0.0
-        length_match = math.exp(-abs(d - median_len) / max(median_len, 1.0))
-        short_bonus = math.exp(-d / max(median_len * 1.5, 1.0))
-        score = 2.0 * same * short_bonus + length_match + 0.15 * same
-        candidates.append((score, i, j))
-
-    candidates.sort(reverse=True)
-    n_hard = min(int(round(target_neg * hard_frac)), len(candidates))
-    chosen: list[tuple[int, int]] = [(i, j) for _, i, j in candidates[:n_hard]]
-    hard_flags = [True] * len(chosen)
-    chosen_set = {frozenset(p) for p in chosen}
-
-    # Random fill
-    tries = 0
-    while len(chosen) < target_neg and tries < target_neg * 40:
-        tries += 1
-        i = int(torch.randint(0, n, (1,)).item())
-        j = int(torch.randint(0, n, (1,)).item())
-        if i == j:
-            continue
-        key = frozenset((i, j))
-        if key in gt_set or key in chosen_set:
-            continue
-        chosen_set.add(key)
-        chosen.append((i, j))
-        hard_flags.append(False)
-
-    if not chosen:
-        return empty, empty, empty_flag
-    na = torch.stack([nodes[i] for i, _ in chosen])
-    nb = torch.stack([nodes[j] for _, j in chosen])
-    is_hard = torch.tensor(hard_flags, device=nodes.device, dtype=torch.bool)
-    return na, nb, is_hard
+    device = nodes.device
+    ia, ib, is_hard = _mine_negative_indices(
+        nodes.cpu(), edges_idx.cpu(), target_neg=target_neg, hard_frac=hard_frac, generator=generator
+    )
+    if ia.numel() == 0:
+        return nodes.new_zeros((0, 2)), nodes.new_zeros((0, 2)), torch.zeros((0,), dtype=torch.bool, device=device)
+    return nodes[ia.to(device)], nodes[ib.to(device)], is_hard.to(device)
 
 
 def edge_training_loss(
@@ -362,6 +393,7 @@ def edge_training_loss(
     hard_neg_frac: float = 0.4,
     hard_neg_weight: float = 1.15,
     neg_ratio: float = 3.0,
+    generator: torch.Generator | None = None,
 ) -> torch.Tensor:
     """Positive GT edges + hard/random negatives among GT corners.
 
@@ -382,13 +414,18 @@ def edge_training_loss(
         )
 
     target_neg = max(int(round(edge_a.shape[0] * float(neg_ratio))), 8)
-    edges_idx = sample["edges"].to(device) if sample["edges"].numel() else sample["edges"]
-    na, nb, is_hard = _hard_negative_pairs(
-        nodes,
-        edges_idx if edges_idx.numel() else nodes.new_zeros((0, 2), dtype=torch.long),
+    nodes_cpu = sample["nodes_xy"].cpu()
+    edges_cpu = sample["edges"].cpu() if sample["edges"].numel() else nodes_cpu.new_zeros((0, 2), dtype=torch.long)
+    ia, ib, is_hard = _mine_negative_indices(
+        nodes_cpu,
+        edges_cpu,
         target_neg=target_neg,
         hard_frac=hard_neg_frac,
+        generator=generator,
     )
+    na = nodes[ia.to(device)]
+    nb = nodes[ib.to(device)]
+    is_hard = is_hard.to(device)
     neg_term = None
     if na.shape[0] > 0:
         neg_logits = model.edge_logits(feat, na, nb)
@@ -429,12 +466,24 @@ def run_epoch(
     density_reweight: bool = True,
     log_every: int = 100,
     scheduler=None,
+    neg_generator: torch.Generator | None = None,
+    neg_seed: int | None = None,
 ) -> dict:
+    """One pass over ``loader``.
+
+    Negative sampling uses ``neg_generator`` (train, advances across steps) or,
+    when ``neg_seed`` is given, a fresh per-sample generator seeded with
+    ``neg_seed + step`` so repeated passes over an unshuffled loader (val) draw
+    identical negatives.
+    """
     model.train(train)
     total = 0.0
     n = 0
     for batch in loader:
         sample = batch[0]
+        generator = neg_generator
+        if neg_seed is not None:
+            generator = torch.Generator().manual_seed(int(neg_seed) + n)
         image = sample["image"].unsqueeze(0).to(device)
         heat = sample["heatmaps"].unsqueeze(0).to(device)
         with torch.set_grad_enabled(train):
@@ -453,6 +502,7 @@ def run_epoch(
                 hard_neg_frac=hard_neg_frac,
                 hard_neg_weight=hard_neg_weight,
                 neg_ratio=neg_ratio,
+                generator=generator,
             )
             loss = (
                 interior_weight * loss_int
@@ -556,6 +606,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path, default=None, help="Optional prebuilt cache from build_cache.py")
     parser.add_argument("--val-cache-dir", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--val-neg-seed",
+        type=int,
+        default=12345,
+        help="Base seed for per-sample validation negative sampling (deterministic val_loss).",
+    )
     args = parser.parse_args(argv)
 
     args.output.mkdir(parents=True, exist_ok=True)
@@ -664,6 +720,9 @@ def main(argv: list[str] | None = None) -> int:
         density_reweight=args.density_reweight,
     )
 
+    torch.manual_seed(args.seed)
+    train_neg_generator = torch.Generator().manual_seed(args.seed)
+
     history = []
     best = float("inf")
     bad_epochs = 0
@@ -676,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
             device,
             train=True,
             scheduler=scheduler,
+            neg_generator=train_neg_generator,
             **epoch_kwargs,
         )
         va = run_epoch(
@@ -684,6 +744,7 @@ def main(argv: list[str] | None = None) -> int:
             optim,
             device,
             train=False,
+            neg_seed=args.val_neg_seed,
             **epoch_kwargs,
         )
         lr_now = float(optim.param_groups[0]["lr"])
