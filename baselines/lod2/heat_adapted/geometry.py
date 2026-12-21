@@ -158,3 +158,72 @@ def render_corner_heatmaps(
         blob = np.exp(-d2 / (2.0 * sigma * sigma)).astype(np.float32)
         heat[ch] = np.maximum(heat[ch], blob)
     return heat
+
+
+def segments_strictly_intersect(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    p4: tuple[float, float],
+    *,
+    eps: float = 1e-3,
+) -> bool:
+    """Return True iff open segments (p1, p2) and (p3, p4) properly cross."""
+    x1, y1 = float(p1[0]), float(p1[1])
+    x2, y2 = float(p2[0]), float(p2[1])
+    x3, y3 = float(p3[0]), float(p3[1])
+    x4, y4 = float(p4[0]), float(p4[1])
+
+    # Fast AABB rejection
+    if max(x1, x2) < min(x3, x4) or max(x3, x4) < min(x1, x2):
+        return False
+    if max(y1, y2) < min(y3, y4) or max(y3, y4) < min(y1, y2):
+        return False
+
+    d1x, d1y = x2 - x1, y2 - y1
+    d2x, d2y = x4 - x3, y4 - y3
+    denom = d1x * d2y - d1y * d2x
+    if abs(denom) < 1e-9:
+        return False
+    dx, dy = x3 - x1, y3 - y1
+    t = (dx * d2y - dy * d2x) / denom
+    u = (dx * d1y - dy * d1x) / denom
+    return (eps < t < 1.0 - eps) and (eps < u < 1.0 - eps)
+
+
+def suppress_crossing_edges(
+    corners_xy: np.ndarray,
+    edges: list[tuple[int, int]] | list[list[int]],
+    scores: np.ndarray | list[float],
+    *,
+    eps: float = 1e-3,
+) -> list[list[int]]:
+    """Greedy planar NMS: keep edges in descending score order, dropping any
+    edge that strictly intersects a higher-scoring accepted edge.
+
+    Edges sharing an endpoint are never considered crossing.
+    """
+    if len(edges) <= 1:
+        return [[int(a), int(b)] for a, b in edges]
+    pts = np.asarray(corners_xy, dtype=np.float64)
+    order = np.argsort(-np.asarray(scores, dtype=np.float64), kind="stable")
+    accepted: list[tuple[int, int, tuple[float, float], tuple[float, float]]] = []
+    out: list[list[int]] = []
+    for idx in order.tolist():
+        a, b = int(edges[idx][0]), int(edges[idx][1])
+        if a == b:
+            continue
+        p1 = (float(pts[a, 0]), float(pts[a, 1]))
+        p2 = (float(pts[b, 0]), float(pts[b, 1]))
+        crosses = False
+        for ca, cb, q1, q2 in accepted:
+            if a == ca or a == cb or b == ca or b == cb:
+                continue
+            if segments_strictly_intersect(p1, p2, q1, q2, eps=eps):
+                crosses = True
+                break
+        if not crosses:
+            accepted.append((a, b, p1, p2))
+            out.append([a, b])
+    return out
+
