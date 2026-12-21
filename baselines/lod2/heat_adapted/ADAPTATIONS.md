@@ -21,9 +21,11 @@ Vanilla outdoor HEAT assumes a fully visible wireframe inside the crop and a
 | Targets | Clip structure to crop; keep `node_kind` |
 | Junction head | **Two** heatmaps: interior + boundary |
 | Edge head | Score pairs among detected corners (HEAT-style) |
-| Loss | Focal on both maps; hard-neg edge BCE; default `1.25 Lint + 0.25 Lbnd + 1.0 Ledge` |
+| Loss | Focal on both maps (optional density reweight on interiors); hard-neg edge BCE with pos emphasis; default `1.25 Lint + 0.25 Lbnd + 1.0 Ledge` |
 | Edge head | Pair features + relative geometry (`dx,dy,len,cosθ,sinθ`) |
-| Junction σ | Default heatmap σ `1.5` (sharper than classic HEAT soft blobs) |
+| Junction σ | Default heatmap σ `1.25` (v3; v2 used 1.5) |
+| Edge mining (v3) | Softer hard-neg mix (`hard_frac≈0.4`, `neg_ratio≈3`) + `pos_edge_weight≈1.75` to fix v2 under-connection |
+| Aug (v3) | Flip + color jitter + mild ±8° rotate (online) |
 | Official submit | Export **interior** nodes + interior–interior edges only to CRS |
 | Eval | Same LOD2-primary `--derive-down` harness |
 
