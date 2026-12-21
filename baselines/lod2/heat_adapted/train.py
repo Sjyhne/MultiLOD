@@ -624,6 +624,11 @@ def all_pairs_edge_loss(
     max_neg_pairs: int = 8192,
     train: bool = True,
     generator: torch.Generator | None = None,
+    stage2_pos_weight: float = 2.0,
+    stage1_loss_weight: float = 0.5,
+    stage2_loss_weight: float = 1.0,
+    stage3_loss_weight: float = 0.5,
+    stage_losses: dict[str, float] | None = None,
 ) -> torch.Tensor:
     """Vectorized GPU distance-gated all-pairs edge loss with calibrated pos_weight + OHEM.
 
@@ -632,6 +637,9 @@ def all_pairs_edge_loss(
     - In train: applies OHEM (all positives + top ``ohem_hard_ratio * M_pos`` hardest negatives +
       ``ohem_rand_ratio * M_pos`` random negatives) with unified calibrated ``pos_weight``.
     - In val: 100% deterministic over all distance-gated pairs (zero RNG).
+    - When ``model.edge_head == "transformer"`` (Track B / v4b): additionally runs Stage 2
+      (top-K Image+Geometry Edge Transformer) and Stage 3 (weight-sharing Geometry-Only
+      refinement pass) with auxiliary supervision across all three stages.
     """
     n = int(corners.shape[0])
     if n < 2:
@@ -658,7 +666,7 @@ def all_pairs_edge_loss(
         pos_i = pos_j = torch.zeros((0,), dtype=torch.long, device=device)
 
     max_len = float(max_edge_len_frac) * float(model.image_size)
-    dist = torch.cdist(corners, corners)
+    dist = torch.cdist(corners.float(), corners.float())
     neg_mask = torch.triu((dist <= max_len) & ~adj, diagonal=1)
     neg_i, neg_j = torch.where(neg_mask)
 
@@ -679,23 +687,34 @@ def all_pairs_edge_loss(
     if all_i.numel() == 0:
         return feat.new_zeros(())
 
-    all_logits = model.edge_logits(feat, corners[all_i], corners[all_j])
+    is_transformer = model.edge_head == "transformer"
+    if is_transformer:
+        img_vec, scalar_geom, geom_in = model._extract_loi_and_geom(
+            feat, corners[all_i], corners[all_j], include_pe=True
+        )
+        assert geom_in is not None
+        all_logits = model.edge_mlp(torch.cat([img_vec, scalar_geom], dim=1)).squeeze(-1)
+    else:
+        all_logits = model.edge_logits(feat, corners[all_i], corners[all_j])
+
+    all_logits_f32 = all_logits.float()
     m_pos = int(pos_i.numel())
     m_neg = int(neg_i.numel())
-    pos_logits = all_logits[:m_pos]
-    neg_logits = all_logits[m_pos:]
+    pos_logits = all_logits_f32[:m_pos]
+    neg_logits = all_logits_f32[m_pos:]
 
     loss_pos = (
         F.binary_cross_entropy_with_logits(pos_logits, torch.ones_like(pos_logits), reduction="none")
         if m_pos > 0
-        else all_logits.new_zeros((0,))
+        else all_logits_f32.new_zeros((0,))
     )
     loss_neg = (
         F.binary_cross_entropy_with_logits(neg_logits, torch.zeros_like(neg_logits), reduction="none")
         if m_neg > 0
-        else all_logits.new_zeros((0,))
+        else all_logits_f32.new_zeros((0,))
     )
 
+    m_neg_eff = m_neg
     if train and m_neg > 0 and (float(ohem_hard_ratio) > 0.0 or float(ohem_rand_ratio) > 0.0):
         base_n = max(m_pos, 1)
         k_hard = min(m_neg, max(int(round(float(ohem_hard_ratio) * base_n)), 64)) if ohem_hard_ratio > 0 else 0
@@ -713,13 +732,109 @@ def all_pairs_edge_loss(
             else:
                 sel_idx = hard_idx
             loss_neg = loss_neg[sel_idx]
-            m_neg = int(loss_neg.numel())
+            m_neg_eff = int(loss_neg.numel())
 
     pw = float(pos_weight)
-    denom = pw * float(m_pos) + float(m_neg)
+    denom = pw * float(m_pos) + float(m_neg_eff)
     if denom <= 0.0:
         return feat.new_zeros(())
-    return (pw * loss_pos.sum() + loss_neg.sum()) / denom
+    loss_s1 = (pw * loss_pos.sum() + loss_neg.sum()) / denom
+
+    if not is_transformer:
+        return loss_s1
+
+    # Stage 2 & Stage 3 candidate selection: top-K = min(max(3*N, 256), 1024) (+ all GT in train).
+    m_total = int(all_i.numel())
+    k_budget = model.stage2_budget(n, m_total)
+    if train:
+        pos_sel = torch.arange(m_pos, device=device, dtype=torch.long)
+        k_neg_target = min(m_neg, max(k_budget - m_pos, min(128, m_neg)))
+        if k_neg_target > 0:
+            neg_s1 = neg_logits.detach()
+            k_neg_hard = min(m_neg, int(round(0.8 * k_neg_target)))
+            k_neg_rand = min(m_neg - k_neg_hard, k_neg_target - k_neg_hard)
+            if k_neg_hard + k_neg_rand >= m_neg:
+                neg_sel = torch.arange(m_neg, device=device, dtype=torch.long) + m_pos
+            else:
+                order_n = torch.argsort(neg_s1, descending=True)
+                hard_n = order_n[:k_neg_hard]
+                rest_n = order_n[k_neg_hard:]
+                if k_neg_rand > 0 and rest_n.numel() > 0:
+                    if generator is not None:
+                        rn = torch.randperm(int(rest_n.numel()), generator=generator)[:k_neg_rand].to(device)
+                    else:
+                        rn = torch.randperm(int(rest_n.numel()), device=device)[:k_neg_rand]
+                    neg_sel = torch.cat([hard_n, rest_n[rn]], dim=0) + m_pos
+                else:
+                    neg_sel = hard_n + m_pos
+            top_idx = torch.cat([pos_sel, neg_sel], dim=0)
+        else:
+            top_idx = pos_sel
+    else:
+        # Deterministic validation matching inference.
+        if k_budget < m_total:
+            top_idx = torch.topk(all_logits_f32, k=k_budget, largest=True, sorted=True).indices
+        else:
+            top_idx = torch.arange(m_total, device=device, dtype=torch.long)
+
+    if top_idx.numel() == 0:
+        return loss_s1
+
+    y_k = (top_idx < m_pos).float()
+    img_k = img_vec[top_idx]
+    geom_k = geom_in[top_idx]
+
+    # Stage 2 (B2): Image + Geometry Edge Transformer (unconditioned -> matches inference).
+    s2_logits = model.forward_stage2(img_k, geom_k)
+    pw2 = float(stage2_pos_weight)
+    w2 = torch.where(y_k > 0.5, torch.full_like(y_k, pw2), torch.ones_like(y_k))
+    loss_s2 = (
+        F.binary_cross_entropy_with_logits(s2_logits.float(), y_k, reduction="none") * w2
+    ).sum() / w2.sum().clamp_min(1.0)
+
+    # Stage 3 (B3): Weight-sharing Geometry-Only Refinement pass (zero image features).
+    k_sel = int(top_idx.numel())
+    if train:
+        p_s2 = torch.sigmoid(s2_logits.detach().float())
+        if generator is not None:
+            u_tf = float(torch.rand((1,), generator=generator).item())
+            u_mr = float(torch.rand((1,), generator=generator).item())
+            u_mask = torch.rand((k_sel,), generator=generator).to(device)
+        else:
+            u_tf = float(torch.rand((1,), device=device).item())
+            u_mr = float(torch.rand((1,), device=device).item())
+            u_mask = torch.rand((k_sel,), device=device)
+        # 50% GT teacher forcing (clean topology), 50% Stage-2 probabilities (noise robustness).
+        p_src = y_k if u_tf < 0.5 else p_s2
+        mask_ratio = 0.35 + 0.40 * u_mr
+        is_masked = u_mask < mask_ratio
+        if not bool(is_masked.any()):
+            is_masked[0] = True
+        vis = (~is_masked).float()
+        cond_s3 = torch.stack([p_src * vis, (1.0 - p_src) * vis, 1.0 - vis], dim=-1)
+        s3_logits = model.forward_stage3(geom_k, cond_s3)
+        mask_w = torch.where(is_masked, torch.ones_like(y_k), torch.full_like(y_k, 0.25))
+        w3 = w2 * mask_w
+        loss_s3 = (
+            F.binary_cross_entropy_with_logits(s3_logits.float(), y_k, reduction="none") * w3
+        ).sum() / w3.sum().clamp_min(1.0)
+    else:
+        cond_s3 = model.build_stage3_cond(s2_logits)
+        s3_logits = model.forward_stage3(geom_k, cond_s3)
+        loss_s3 = (
+            F.binary_cross_entropy_with_logits(s3_logits.float(), y_k, reduction="none") * w2
+        ).sum() / w2.sum().clamp_min(1.0)
+
+    if stage_losses is not None:
+        stage_losses["s1"] = float(loss_s1.item())
+        stage_losses["s2"] = float(loss_s2.item())
+        stage_losses["s3"] = float(loss_s3.item())
+
+    ws1 = float(stage1_loss_weight)
+    ws2 = float(stage2_loss_weight)
+    ws3 = float(stage3_loss_weight)
+    w_sum = max(ws1 + ws2 + ws3, 1e-6)
+    return (ws1 * loss_s1 + ws2 * loss_s2 + ws3 * loss_s3) / w_sum
 
 
 def _interior_gt_from_sample(sample: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -765,6 +880,10 @@ def run_epoch(
     mix_max_corners: int = 250,
     mix_max_fp: int = 80,
     mix_gt_jitter: float = 1.0,
+    stage1_loss_weight: float = 0.5,
+    stage2_loss_weight: float = 1.0,
+    stage3_loss_weight: float = 0.5,
+    stage2_pos_weight: float = 2.0,
     grad_accum: int = 1,
     grad_clip: float = 0.0,
     log_every: int = 100,
@@ -853,6 +972,10 @@ def run_epoch(
                     max_neg_pairs=max_neg_pairs,
                     train=train,
                     generator=generator,
+                    stage1_loss_weight=stage1_loss_weight,
+                    stage2_loss_weight=stage2_loss_weight,
+                    stage3_loss_weight=stage3_loss_weight,
+                    stage2_pos_weight=stage2_pos_weight,
                 )
             else:
                 loss_edge = edge_training_loss(
@@ -973,13 +1096,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit-train", type=int, default=None)
     parser.add_argument("--limit-val", type=int, default=None)
 
-    # Architecture (Track A v4a defaults)
+    # Architecture (Track A v4a defaults; Track B v4b via --backbone resnet50_fpn --edge-head transformer)
     parser.add_argument("--norm", choices=("gn", "bn"), default="gn")
-    parser.add_argument("--edge-head", choices=("loi", "legacy"), default="loi")
+    parser.add_argument("--backbone", choices=("unet", "resnet50_fpn"), default="unet")
+    parser.add_argument(
+        "--pretrained-backbone",
+        dest="pretrained_backbone",
+        action="store_true",
+        default=False,
+        help="Load ImageNet weights for resnet50_fpn (Track B / v4b).",
+    )
+    parser.add_argument("--backbone-lr-mult", type=float, default=0.1, help="LR multiplier on ResNet-50 backbone.")
+    parser.add_argument("--edge-head", choices=("loi", "legacy", "transformer"), default="loi")
     parser.add_argument("--loi-points", type=int, default=11)
     parser.add_argument("--edge-feat-dim", type=int, default=64)
     parser.add_argument("--edge-hidden", type=int, default=192)
     parser.add_argument("--head-bias-init", type=float, default=-2.19)
+    parser.add_argument("--fpn-dim", type=int, default=128)
+    parser.add_argument("--transformer-dim", type=int, default=256)
+    parser.add_argument("--transformer-heads", type=int, default=8)
+    parser.add_argument("--transformer-layers", type=int, default=4)
+    parser.add_argument("--transformer-ffn-dim", type=int, default=512)
+    parser.add_argument("--transformer-dropout", type=float, default=0.1)
+    parser.add_argument("--stage2-k-mult", type=int, default=3)
+    parser.add_argument("--stage2-k-min", type=int, default=256)
+    parser.add_argument("--stage2-k-max", type=int, default=1024)
+    parser.add_argument("--geom-pe-freqs", type=int, default=16)
+    parser.add_argument("--refine-weight", type=float, default=0.35, help="Blend w for Stage-3 at inference.")
+    parser.add_argument("--stage1-loss-weight", type=float, default=0.5)
+    parser.add_argument("--stage2-loss-weight", type=float, default=1.0)
+    parser.add_argument("--stage3-loss-weight", type=float, default=0.5)
+    parser.add_argument("--stage2-pos-weight", type=float, default=2.0)
 
     # Loss weights & heatmap focal normalization
     parser.add_argument("--interior-weight", type=float, default=1.0)
@@ -1093,7 +1240,8 @@ def main(argv: list[str] | None = None) -> int:
             val_ds.files = val_ds.files[: int(args.limit_val)]
         print(
             f"Using tile cache: train={args.cache_dir} ({len(train_ds)}) val={args.val_cache_dir or args.cache_dir} ({len(val_ds)}) "
-            f"sigma={args.sigma} norm={args.norm} edge_head={args.edge_head}(loi={args.loi_points}) "
+            f"sigma={args.sigma} norm={args.norm} backbone={args.backbone} pretrained={args.pretrained_backbone} "
+            f"edge_head={args.edge_head}(loi={args.loi_points}) "
             f"edge_loss={args.edge_loss_mode}(pw={args.all_pairs_pos_weight},ohem={args.ohem_hard_ratio}/{args.ohem_rand_ratio}) "
             f"mix_pred={args.mix_pred_corners} aug_d4={args.aug_d4} aug_photo={args.aug_photo} "
             f"focal_norm_pos={args.focal_norm_pos} grad_accum={args.grad_accum} select_by={args.select_by}",
@@ -1157,11 +1305,25 @@ def main(argv: list[str] | None = None) -> int:
         loi_points=args.loi_points,
         edge_feat_dim=args.edge_feat_dim,
         head_bias_init=head_bias,
+        backbone=args.backbone,
+        pretrained_backbone=args.pretrained_backbone,
+        fpn_dim=args.fpn_dim,
+        transformer_dim=args.transformer_dim,
+        transformer_heads=args.transformer_heads,
+        transformer_layers=args.transformer_layers,
+        transformer_ffn_dim=args.transformer_ffn_dim,
+        transformer_dropout=args.transformer_dropout,
+        stage2_k_mult=args.stage2_k_mult,
+        stage2_k_min=args.stage2_k_min,
+        stage2_k_max=args.stage2_k_max,
+        geom_pe_freqs=args.geom_pe_freqs,
+        refine_weight=args.refine_weight,
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"model params={n_params:,} arch={model.arch_config()}", flush=True)
 
-    optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    optim_groups = model.param_groups(args.lr, backbone_lr_mult=args.backbone_lr_mult, weight_decay=args.weight_decay)
+    optim = torch.optim.AdamW(optim_groups)
     scheduler = None
     if args.cosine_lr:
         steps_per_ep = math.ceil(len(train_loader) / max(1, int(args.grad_accum)))
@@ -1192,6 +1354,10 @@ def main(argv: list[str] | None = None) -> int:
         mix_max_corners=args.mix_max_corners,
         mix_max_fp=args.mix_max_fp,
         mix_gt_jitter=args.mix_gt_jitter,
+        stage1_loss_weight=args.stage1_loss_weight,
+        stage2_loss_weight=args.stage2_loss_weight,
+        stage3_loss_weight=args.stage3_loss_weight,
+        stage2_pos_weight=args.stage2_pos_weight,
         log_every=args.log_every,
     )
 
