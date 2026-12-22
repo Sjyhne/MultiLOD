@@ -272,9 +272,13 @@ class Hiera(nn.Module):
         h, w = hw
         window_embed = self.pos_embed_window
         pos_embed = F.interpolate(self.pos_embed, size=(h, w), mode="bicubic")
-        pos_embed = pos_embed + window_embed.tile(
-            [x // y for x, y in zip(pos_embed.shape, window_embed.shape)]
-        )
+        # Tile the window pattern then crop so non-multiples of the window
+        # (e.g. 75×75 after patch-embed on image_size=300) still broadcast.
+        wh, ww = int(window_embed.shape[-2]), int(window_embed.shape[-1])
+        reps_h = (h + wh - 1) // wh
+        reps_w = (w + ww - 1) // ww
+        window = window_embed.repeat(1, 1, reps_h, reps_w)[..., :h, :w]
+        pos_embed = pos_embed + window
         pos_embed = pos_embed.permute(0, 2, 3, 1)
         return pos_embed
 

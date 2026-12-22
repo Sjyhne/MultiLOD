@@ -56,6 +56,25 @@ SAM21_VARIANTS: dict[str, dict[str, Any]] = {
 
 DEFAULT_CKPT_DIR = Path(__file__).resolve().parent.parent / "checkpoints" / "sam21"
 
+# PatchEmbed uses stride 4; Hiera stages pool ×2 three times → need multiple of 32.
+SAM21_PATCH_STRIDE = 4
+SAM21_MIN_STRIDE_PRODUCT = 32
+
+
+def assert_sam21_image_size(image_size: int, *, variant: str = "small") -> None:
+    """Validate that ``image_size`` yields integer Hiera/FPN feature maps.
+
+    Positional-window tiling is robust to non-multiples of the window, but the
+    FPN neck and LoI heads assume integer stride-4/8/16 maps, so the spatial
+    size after patch-embed must be divisible by 8 (i.e. ``image_size % 32 == 0``).
+    """
+    size = int(image_size)
+    if size <= 0 or size % SAM21_MIN_STRIDE_PRODUCT != 0:
+        raise ValueError(
+            f"sam21_hiera_fpn requires image_size divisible by {SAM21_MIN_STRIDE_PRODUCT} "
+            f"(got {size}; variant={variant!r}). Use e.g. 256 or 320."
+        )
+
 
 def _freeze_bn(module: nn.Module) -> None:
     """Replace BatchNorm2d with FrozenBatchNorm2d (safe eval stats)."""

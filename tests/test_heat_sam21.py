@@ -87,6 +87,36 @@ class Sam21ArchitectureTests(unittest.TestCase):
         bb = next(g for g in groups if g["name"] == "backbone")
         self.assertAlmostEqual(bb["lr"], 1e-4)
 
+    def test_rejects_non_multiple_of_32(self):
+        with self.assertRaises(ValueError):
+            HeatAdaptedNet(
+                image_size=300,
+                norm="gn",
+                backbone="sam21_hiera_fpn",
+                pretrained_backbone=False,
+                sam21_variant="tiny",
+                edge_head="transformer",
+                fpn_dim=64,
+                transformer_dim=128,
+                transformer_heads=4,
+                transformer_layers=2,
+            )
+
+    def test_pos_embed_tile_crop_non_multiple_window(self):
+        """Pos-embed broadcast must handle H/W that are not multiples of the window."""
+        from baselines.lod2.heat_adapted.sam21.hieradet import Hiera
+
+        trunk = Hiera(
+            embed_dim=96,
+            num_heads=1,
+            stages=(1, 2, 7, 2),
+            global_att_blocks=(5, 7, 9),
+            window_pos_embed_bkg_spatial_size=(7, 7),
+        )
+        # 75 % 8 != 0 — previous floor-tile path raised a size mismatch.
+        pe = trunk._get_pos_embed((75, 75))
+        self.assertEqual(tuple(pe.shape), (1, 75, 75, 96))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -145,8 +145,12 @@ class HeatAdaptedNet(nn.Module):
             self.head = nn.Conv2d(64, 2, kernel_size=1)         # interior, boundary
             edge_proj_in_ch = 64 + 128
         elif self.backbone_type == "sam21_hiera_fpn":
-            from baselines.lod2.heat_adapted.sam21 import build_sam21_image_encoder
+            from baselines.lod2.heat_adapted.sam21 import (
+                assert_sam21_image_size,
+                build_sam21_image_encoder,
+            )
 
+            assert_sam21_image_size(self.image_size, variant=self.sam21_variant)
             # SAM 2.1 Hiera + FPN (scalp=1 → strides 4/8/16 @ 256-d).
             self.backbone = build_sam21_image_encoder(
                 variant=self.sam21_variant,
