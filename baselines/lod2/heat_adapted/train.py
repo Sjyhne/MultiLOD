@@ -1096,17 +1096,39 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit-train", type=int, default=None)
     parser.add_argument("--limit-val", type=int, default=None)
 
-    # Architecture (Track A v4a defaults; Track B v4b via --backbone resnet50_fpn --edge-head transformer)
+    # Architecture (Track A v4a defaults; Track B v4b via --backbone resnet50_fpn --edge-head transformer;
+    # SAM 2.1 via --backbone sam21_hiera_fpn --sam21-variant small|base_plus|...)
     parser.add_argument("--norm", choices=("gn", "bn"), default="gn")
-    parser.add_argument("--backbone", choices=("unet", "resnet50_fpn"), default="unet")
+    parser.add_argument(
+        "--backbone",
+        choices=("unet", "resnet50_fpn", "sam21_hiera_fpn"),
+        default="unet",
+    )
     parser.add_argument(
         "--pretrained-backbone",
         dest="pretrained_backbone",
         action="store_true",
         default=False,
-        help="Load ImageNet weights for resnet50_fpn (Track B / v4b).",
+        help="Load ImageNet (resnet50_fpn) or SAM 2.1 (sam21_hiera_fpn) pretrained weights.",
     )
-    parser.add_argument("--backbone-lr-mult", type=float, default=0.1, help="LR multiplier on ResNet-50 backbone.")
+    parser.add_argument(
+        "--backbone-lr-mult",
+        type=float,
+        default=0.1,
+        help="LR multiplier on pretrained backbone (ResNet-50 / SAM 2.1 Hiera+FPN).",
+    )
+    parser.add_argument(
+        "--sam21-variant",
+        choices=("tiny", "small", "base_plus", "large"),
+        default="small",
+        help="SAM 2.1 Hiera size when backbone=sam21_hiera_fpn.",
+    )
+    parser.add_argument(
+        "--sam21-checkpoint",
+        type=str,
+        default=None,
+        help="Optional path to sam2.1_hiera_*.pt (defaults to baselines/.../checkpoints/sam21/).",
+    )
     parser.add_argument("--edge-head", choices=("loi", "legacy", "transformer"), default="loi")
     parser.add_argument("--loi-points", type=int, default=11)
     parser.add_argument("--edge-feat-dim", type=int, default=64)
@@ -1318,6 +1340,8 @@ def main(argv: list[str] | None = None) -> int:
         stage2_k_max=args.stage2_k_max,
         geom_pe_freqs=args.geom_pe_freqs,
         refine_weight=args.refine_weight,
+        sam21_variant=args.sam21_variant,
+        sam21_checkpoint=args.sam21_checkpoint,
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"model params={n_params:,} arch={model.arch_config()}", flush=True)

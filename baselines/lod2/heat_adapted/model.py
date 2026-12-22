@@ -69,6 +69,9 @@ class HeatAdaptedNet(nn.Module):
       Stage-1 all-pairs LoI filter -> Stage-2 top-K Edge Transformer with
       edge-to-edge self-attention (B2), and Stage-3 weight-sharing geometry-only
       refinement pass (B3).
+    - ``backbone="sam21_hiera_fpn"`` + ``edge_head="transformer"``:
+      SAM 2.1 Hiera trunk + FPN neck (strides 4/8/16, SAM pretrained), same
+      dual-class junction + multi-stage edge heads as Track B.
     """
 
     def __init__(
@@ -94,16 +97,20 @@ class HeatAdaptedNet(nn.Module):
         stage2_k_max: int = 1024,
         geom_pe_freqs: int = 16,
         refine_weight: float = 0.35,
+        sam21_variant: str = "small",
+        sam21_checkpoint: str | None = None,
     ):
         super().__init__()
-        if backbone not in ("unet", "resnet50_fpn"):
-            raise ValueError(f"Unsupported backbone={backbone!r}; expected 'unet' or 'resnet50_fpn'")
+        if backbone not in ("unet", "resnet50_fpn", "sam21_hiera_fpn"):
+            raise ValueError(
+                f"Unsupported backbone={backbone!r}; expected 'unet', 'resnet50_fpn', or 'sam21_hiera_fpn'"
+            )
         if edge_head not in ("legacy", "loi", "transformer"):
             raise ValueError(
                 f"Unsupported edge_head={edge_head!r}; expected 'legacy', 'loi', or 'transformer'"
             )
-        if backbone == "resnet50_fpn" and edge_head == "legacy":
-            raise ValueError("backbone='resnet50_fpn' requires edge_head='loi' or 'transformer'")
+        if backbone in ("resnet50_fpn", "sam21_hiera_fpn") and edge_head == "legacy":
+            raise ValueError(f"backbone={backbone!r} requires edge_head='loi' or 'transformer'")
 
         self.image_size = int(image_size)
         self.edge_hidden = int(edge_hidden)
@@ -124,6 +131,8 @@ class HeatAdaptedNet(nn.Module):
         self.stage2_k_max = int(stage2_k_max)
         self.geom_pe_freqs = int(geom_pe_freqs)
         self.refine_weight = float(refine_weight)
+        self.sam21_variant = str(sam21_variant)
+        self.sam21_checkpoint = sam21_checkpoint
 
         if self.backbone_type == "unet":
             self.enc1 = ConvNormAct(3, 32, s=2, norm=norm)      # /2
@@ -135,6 +144,42 @@ class HeatAdaptedNet(nn.Module):
             self.up1 = ConvNormAct(64 + 32, 64, norm=norm)      # /2
             self.head = nn.Conv2d(64, 2, kernel_size=1)         # interior, boundary
             edge_proj_in_ch = 64 + 128
+        elif self.backbone_type == "sam21_hiera_fpn":
+            from baselines.lod2.heat_adapted.sam21 import build_sam21_image_encoder
+
+            # SAM 2.1 Hiera + FPN (scalp=1 → strides 4/8/16 @ 256-d).
+            self.backbone = build_sam21_image_encoder(
+                variant=self.sam21_variant,
+                checkpoint=self.sam21_checkpoint,
+                pretrained=pretrained_backbone,
+            )
+            self.register_buffer(
+                "img_mean",
+                torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1),
+                persistent=False,
+            )
+            self.register_buffer(
+                "img_std",
+                torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1),
+                persistent=False,
+            )
+            fpn_norm = "gn" if norm == "gn" else norm
+            d = self.fpn_dim
+            sam_d = 256
+            # Light /2 stem (scratch) for crisp corner fusion, matching ResNet path.
+            self.stem = ConvNormAct(3, 64, s=2, norm=fpn_norm)
+            self.fpn_lat4 = ConvNormAct(sam_d, d, k=1, norm=fpn_norm)  # /16
+            self.fpn_lat3 = ConvNormAct(sam_d, d, k=1, norm=fpn_norm)  # /8
+            self.fpn_lat2 = ConvNormAct(sam_d, d, k=1, norm=fpn_norm)  # /4
+            self.fpn_smooth4 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.fpn_smooth3 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.fpn_smooth2 = ConvNormAct(d, d, k=3, norm=fpn_norm)
+            self.corner_dec = nn.Sequential(
+                ConvNormAct(d + 64, 64, k=3, norm=fpn_norm),
+                ConvNormAct(64, 64, k=3, norm=fpn_norm),
+            )
+            self.head = nn.Conv2d(64, 2, kernel_size=1)
+            edge_proj_in_ch = 2 * d
         else:
             # B1: ImageNet-pretrained ResNet-50 (FrozenBatchNorm2d) + GroupNorm FPN.
             weights = ResNet50_Weights.DEFAULT if pretrained_backbone else None
@@ -182,7 +227,6 @@ class HeatAdaptedNet(nn.Module):
 
         if head_bias_init is not None:
             nn.init.constant_(self.head.bias, float(head_bias_init))
-
         if self.edge_head == "legacy":
             # local feat@A (256) + local feat@B (256) + norm xy A/B (4)
             # + relative geometry: dx, dy, length, cosθ, sinθ (5)
@@ -286,6 +330,10 @@ class HeatAdaptedNet(nn.Module):
                     "refine_weight": self.refine_weight,
                 }
             )
+            if self.backbone_type == "sam21_hiera_fpn":
+                cfg["sam21_variant"] = self.sam21_variant
+                if self.sam21_checkpoint:
+                    cfg["sam21_checkpoint"] = self.sam21_checkpoint
         return cfg
 
     def param_groups(
@@ -295,8 +343,10 @@ class HeatAdaptedNet(nn.Module):
         backbone_lr_mult: float = 0.1,
         weight_decay: float = 1e-4,
     ) -> list[dict[str, Any]]:
-        """Build optimizer param groups with ``backbone_lr_mult`` on pretrained ResNet-50."""
-        if self.backbone_type == "resnet50_fpn" and abs(float(backbone_lr_mult) - 1.0) > 1e-9:
+        """Build optimizer param groups with ``backbone_lr_mult`` on pretrained backbone."""
+        if self.backbone_type in ("resnet50_fpn", "sam21_hiera_fpn") and abs(
+            float(backbone_lr_mult) - 1.0
+        ) > 1e-9:
             backbone_ids = {id(p) for p in self.backbone.parameters()}
             head_params = [p for p in self.parameters() if p.requires_grad and id(p) not in backbone_ids]
             backbone_params = [p for p in self.backbone.parameters() if p.requires_grad]
@@ -328,7 +378,7 @@ class HeatAdaptedNet(nn.Module):
         ckpt: dict[str, Any],
         device: torch.device | str | None = None,
     ) -> "HeatAdaptedNet":
-        """Reconstruct a v2/v3 (legacy), v4a (Track A), or v4b (Track B) model from checkpoint."""
+        """Reconstruct a v2/v3 (legacy), v4a, v4b, or SAM2.1 model from checkpoint."""
         state = ckpt["model"]
         arch = ckpt.get("arch")
         if isinstance(arch, dict):
@@ -336,16 +386,22 @@ class HeatAdaptedNet(nn.Module):
         else:
             args = ckpt.get("args", {}) or {}
             is_bn = any(k.endswith(".running_mean") for k in state)
-            is_r50 = any(k.startswith("backbone.") for k in state)
+            is_sam21 = any(k.startswith("backbone.trunk.") for k in state)
+            is_r50 = (not is_sam21) and any(k.startswith("backbone.layer1.") for k in state)
             is_tf = any(k.startswith("edge_transformer.") for k in state)
             is_loi = any(k.startswith("edge_proj.") for k in state)
             edge_hidden = int(state["edge_mlp.0.weight"].shape[0])
             inferred_head = "transformer" if is_tf else ("loi" if is_loi else "legacy")
+            inferred_bb = (
+                "sam21_hiera_fpn"
+                if is_sam21
+                else ("resnet50_fpn" if is_r50 else "unet")
+            )
             cfg = {
                 "image_size": int(args.get("image_size", 256)),
                 "edge_hidden": edge_hidden,
-                "norm": str(args.get("norm", "gn" if is_r50 else ("bn" if is_bn else "gn"))),
-                "backbone": str(args.get("backbone", "resnet50_fpn" if is_r50 else "unet")),
+                "norm": str(args.get("norm", "gn" if (is_r50 or is_sam21) else ("bn" if is_bn else "gn"))),
+                "backbone": str(args.get("backbone", inferred_bb)),
                 "edge_head": str(args.get("edge_head", inferred_head)),
                 "loi_points": int(args.get("loi_points", 11)),
                 "edge_feat_dim": (
@@ -353,6 +409,7 @@ class HeatAdaptedNet(nn.Module):
                     if "edge_proj.0.net.0.weight" in state
                     else int(args.get("edge_feat_dim", 64))
                 ),
+                "sam21_variant": str(args.get("sam21_variant", "small")),
             }
         model = cls(
             image_size=int(cfg.get("image_size", 256)),
@@ -374,6 +431,8 @@ class HeatAdaptedNet(nn.Module):
             stage2_k_max=int(cfg.get("stage2_k_max", 1024)),
             geom_pe_freqs=int(cfg.get("geom_pe_freqs", 16)),
             refine_weight=float(cfg.get("refine_weight", 0.35)),
+            sam21_variant=str(cfg.get("sam21_variant", "small")),
+            sam21_checkpoint=cfg.get("sam21_checkpoint"),
         )
         model.load_state_dict(state, strict=True)
         if device is not None:
@@ -434,9 +493,39 @@ class HeatAdaptedNet(nn.Module):
         edge_feat = self.edge_proj(torch.cat([p2, p3_up], dim=1))
         return {"junction_logits": logits, "feat": edge_feat}
 
+    def _forward_sam21_hiera_fpn(self, images: torch.Tensor) -> dict[str, torch.Tensor]:
+        mean = self.img_mean.to(device=images.device, dtype=images.dtype)
+        std = self.img_std.to(device=images.device, dtype=images.dtype)
+        x = (images - mean) / std
+        # SAM FPN after scalp=1: [stride4, stride8, stride16], each 256-d.
+        fpn = self.backbone(x)["backbone_fpn"]
+        assert len(fpn) == 3, f"expected 3 FPN levels (4/8/16), got {len(fpn)}"
+        s4, s8, s16 = fpn[0], fpn[1], fpn[2]
+
+        p4 = self.fpn_smooth4(self.fpn_lat4(s16))
+        p3 = self.fpn_smooth3(
+            self.fpn_lat3(s8) + F.interpolate(p4, size=s8.shape[-2:], mode="bilinear", align_corners=False)
+        )
+        p2 = self.fpn_smooth2(
+            self.fpn_lat2(s4) + F.interpolate(p3, size=s4.shape[-2:], mode="bilinear", align_corners=False)
+        )
+
+        c1 = self.stem(x)  # /2, 64ch (scratch)
+        p2_up = F.interpolate(p2, size=c1.shape[-2:], mode="bilinear", align_corners=False)
+        d1 = self.corner_dec(torch.cat([p2_up, c1], dim=1))
+        h_up = F.interpolate(d1, size=(self.image_size, self.image_size), mode="bilinear", align_corners=False)
+        logits = self.head(h_up)
+
+        p3_up = F.interpolate(p3, size=p2.shape[-2:], mode="bilinear", align_corners=False)
+        assert self.edge_proj is not None
+        edge_feat = self.edge_proj(torch.cat([p2, p3_up], dim=1))
+        return {"junction_logits": logits, "feat": edge_feat}
+
     def forward(self, images: torch.Tensor) -> dict[str, torch.Tensor]:
         if self.backbone_type == "resnet50_fpn":
             return self._forward_resnet50_fpn(images)
+        if self.backbone_type == "sam21_hiera_fpn":
+            return self._forward_sam21_hiera_fpn(images)
         e1, e2, e3, e4 = self.encode(images)
         if self.edge_head in ("loi", "transformer"):
             logits, d2, d3 = self.decode(e1, e2, e3, e4, return_maps=True)
