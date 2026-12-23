@@ -877,6 +877,102 @@ def focal_heatmap_loss(
     return loss.mean()
 
 
+def _sample_map_at_xy(
+    maps: torch.Tensor,
+    xy: torch.Tensor,
+    *,
+    image_size: int,
+) -> torch.Tensor:
+    """Bilinear-sample ``(C,H,W)`` maps at pixel ``xy`` ``(N,2)`` → ``(N,C)``."""
+    if xy.numel() == 0:
+        return maps.new_zeros((0, maps.shape[0]))
+    # Pixel coords: 0 is the first pixel centre, size-1 is the last.
+    denom = float(max(int(image_size) - 1, 1))
+    gx = (xy[:, 0] / denom) * 2.0 - 1.0
+    gy = (xy[:, 1] / denom) * 2.0 - 1.0
+    grid = torch.stack([gx, gy], dim=-1).view(1, -1, 1, 2)
+    sampled = F.grid_sample(
+        maps.unsqueeze(0),
+        grid,
+        align_corners=True,
+        mode="bilinear",
+        padding_mode="border",
+    )
+    return sampled[0, :, :, 0].transpose(0, 1)
+
+
+def junction_peak_loss(
+    logits: torch.Tensor,
+    nodes_xy: torch.Tensor,
+    node_kind: torch.Tensor,
+    *,
+    image_size: int,
+    interior_weight: float = 1.0,
+    boundary_weight: float = 0.5,
+    contrast_weight: float = 0.5,
+    contrast_radius: int = 3,
+    contrast_margin: float = 0.20,
+) -> torch.Tensor:
+    """Force a local heatmap peak at every GT junction.
+
+    Focal heatmap loss already paints a Gaussian blob, but nearby junctions can
+    merge into a ridge and decode then keeps one peak. This term:
+    1. pulls the matching channel's logit toward 1 at each GT node, and
+    2. requires that value to exceed the neighbourhood ring by ``contrast_margin``.
+    Empty graphs return 0 so tiles with no clipped nodes stay well-defined.
+    """
+    if logits.ndim == 4:
+        if logits.shape[0] != 1:
+            raise ValueError(f"junction_peak_loss expects batch 1, got {tuple(logits.shape)}")
+        logits = logits[0]
+    if logits.ndim != 3 or logits.shape[0] != 2:
+        raise ValueError(f"logits must be (2,H,W) or (1,2,H,W), got {tuple(logits.shape)}")
+    if nodes_xy.numel() == 0:
+        return logits.sum() * 0.0
+
+    xy = nodes_xy.to(device=logits.device, dtype=logits.dtype).reshape(-1, 2)
+    kinds = node_kind.to(device=logits.device).reshape(-1).long()
+    if kinds.numel() != xy.shape[0]:
+        kinds = torch.zeros((xy.shape[0],), dtype=torch.long, device=logits.device)
+
+    sampled_logits = _sample_map_at_xy(logits, xy, image_size=image_size)
+    ch = kinds.clamp(0, 1)
+    node_logits = sampled_logits.gather(1, ch.view(-1, 1)).squeeze(1)
+    pos = F.binary_cross_entropy_with_logits(node_logits, torch.ones_like(node_logits), reduction="none")
+
+    heat = torch.sigmoid(logits)
+    sampled_heat = _sample_map_at_xy(heat, xy, image_size=image_size)
+    node_heat = sampled_heat.gather(1, ch.view(-1, 1)).squeeze(1)
+
+    radius = max(2, int(contrast_radius))
+    offsets: list[tuple[float, float]] = []
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if dx == 0 and dy == 0:
+                continue
+            if (dx * dx + dy * dy) < 4:
+                continue
+            offsets.append((float(dx), float(dy)))
+    if offsets:
+        off = xy.new_tensor(offsets)
+        neigh_xy = (xy[:, None, :] + off[None, :, :]).reshape(-1, 2)
+        neigh_heat = _sample_map_at_xy(heat, neigh_xy, image_size=image_size)
+        neigh_heat = neigh_heat.view(xy.shape[0], len(offsets), 2)
+        neigh_sel = neigh_heat.gather(2, ch.view(-1, 1, 1).expand(-1, len(offsets), 1)).squeeze(2)
+        ring_max = neigh_sel.max(dim=1).values
+        contrast = F.relu(float(contrast_margin) - (node_heat - ring_max))
+    else:
+        contrast = torch.zeros_like(pos)
+
+    weights = torch.where(
+        ch == 1,
+        torch.full_like(pos, float(boundary_weight)),
+        torch.full_like(pos, float(interior_weight)),
+    )
+    per = pos + float(contrast_weight) * contrast
+    return (per * weights).sum() / weights.sum().clamp_min(1.0)
+
+
 def nms_peaks(
     heat: torch.Tensor,
     *,
