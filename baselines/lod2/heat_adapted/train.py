@@ -1112,6 +1112,32 @@ def run_epoch(
     return result
 
 
+def checkpoint_image_size(ckpt: dict) -> int:
+    """Image size that ``HeatAdaptedNet.from_checkpoint`` will build."""
+    arch = ckpt.get("arch")
+    if isinstance(arch, dict):
+        return int(arch.get("image_size", 256))
+    args = ckpt.get("args", {}) or {}
+    return int(args.get("image_size", 256))
+
+
+def should_decode_val(select_by: str, val_decode_every: int, epoch: int) -> bool:
+    """Node- and edge-F1 selection need a decode on every validation epoch."""
+    if select_by in ("edge_f1", "node_f1"):
+        return True
+    return int(val_decode_every) > 0 and (int(epoch) % int(val_decode_every) == 0)
+
+
+def node_f1_checkpoint_improves(
+    node_f1: float,
+    edge_f1: float,
+    best_node_f1: float,
+    best_edge_f1: float,
+) -> bool:
+    """True when this epoch should replace ``best.pt`` under node-F1 selection."""
+    return (node_f1 > best_node_f1) or (node_f1 == best_node_f1 and edge_f1 > best_edge_f1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -1276,6 +1302,16 @@ def main(argv: list[str] | None = None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
 
+    init_ckpt = None
+    if args.init_from is not None:
+        init_ckpt = torch.load(args.init_from, map_location="cpu", weights_only=False)
+        ckpt_size = checkpoint_image_size(init_ckpt)
+        if int(args.image_size) != ckpt_size:
+            raise SystemExit(
+                f"--init-from {args.init_from} image size {ckpt_size} "
+                f"!= --image-size {int(args.image_size)}; refusing to train with mismatched targets"
+            )
+
     if args.cache_dir is not None:
         train_ds = CachedHeatDataset(
             args.cache_dir,
@@ -1361,8 +1397,7 @@ def main(argv: list[str] | None = None) -> int:
     val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
 
     torch.manual_seed(args.seed)
-    if args.init_from is not None:
-        init_ckpt = torch.load(args.init_from, map_location="cpu", weights_only=False)
+    if init_ckpt is not None:
         model = HeatAdaptedNet.from_checkpoint(init_ckpt, device=device)
         print(f"fine-tune init from {args.init_from} epoch={init_ckpt.get('epoch')}", flush=True)
     else:
@@ -1459,9 +1494,7 @@ def main(argv: list[str] | None = None) -> int:
             neg_generator=train_neg_generator,
             **epoch_kwargs,
         )
-        do_decode = (args.select_by == "edge_f1") or (
-            args.val_decode_every > 0 and (epoch % args.val_decode_every == 0)
-        )
+        do_decode = should_decode_val(args.select_by, args.val_decode_every, epoch)
         va = run_epoch(
             model,
             val_loader,
@@ -1514,6 +1547,7 @@ def main(argv: list[str] | None = None) -> int:
 
         best_loss = min(best_loss, float(va["loss"]))
         improved = False
+        skip_selection = False
         if args.select_by == "edge_f1" and "edge_f1" in va:
             ef1 = float(va["edge_f1"])
             nf1 = float(va["node_f1"])
@@ -1521,18 +1555,29 @@ def main(argv: list[str] | None = None) -> int:
                 best_edge_f1 = ef1
                 best_node_f1 = nf1
                 improved = True
-        elif args.select_by == "node_f1" and "node_f1" in va:
-            nf1 = float(va["node_f1"])
-            ef1 = float(va.get("edge_f1", -1.0))
-            if (nf1 > best_node_f1) or (nf1 == best_node_f1 and ef1 > best_edge_f1):
-                best_edge_f1 = max(best_edge_f1, ef1)
-                best_node_f1 = nf1
-                improved = True
+        elif args.select_by == "node_f1":
+            if "node_f1" not in va:
+                # Do not fall back to val loss: that can overwrite best.pt
+                # with a checkpoint that was never scored on node F1.
+                skip_selection = True
+                print(
+                    f"epoch {epoch}: skip checkpoint selection; node_f1 missing from validation",
+                    flush=True,
+                )
+            else:
+                nf1 = float(va["node_f1"])
+                ef1 = float(va.get("edge_f1", -1.0))
+                if node_f1_checkpoint_improves(nf1, ef1, best_node_f1, best_edge_f1):
+                    best_edge_f1 = ef1
+                    best_node_f1 = nf1
+                    improved = True
         else:
             if float(va["loss"]) <= best_loss:
                 improved = True
 
-        if improved:
+        if skip_selection:
+            pass
+        elif improved:
             bad_epochs = 0
             torch.save(ckpt, args.output / "best.pt")
         else:
