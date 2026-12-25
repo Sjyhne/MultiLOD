@@ -38,6 +38,7 @@ from baselines.lod2.heat_adapted.model import (
     HeatAdaptedNet,
     focal_heatmap_loss,
     junction_peak_loss,
+    junction_separation_loss,
     nms_peaks,
     score_edges,
 )
@@ -873,6 +874,11 @@ def run_epoch(
     peak_contrast_weight: float = 0.5,
     peak_contrast_radius: int = 3,
     peak_contrast_margin: float = 0.20,
+    sep_loss_weight: float = 0.0,
+    sep_min_dist: float = 4.0,
+    sep_max_dist: float = 12.0,
+    sep_margin: float = 0.18,
+    sep_mid_ceiling: float = 0.28,
     edge_loss_mode: str = "miner",
     max_edge_len_frac: float = 0.55,
     all_pairs_pos_weight: float = 3.0,
@@ -910,6 +916,7 @@ def run_epoch(
     total_bnd = 0.0
     total_edge = 0.0
     total_peak = 0.0
+    total_sep = 0.0
     n = 0
 
     accum = max(1, int(grad_accum))
@@ -945,12 +952,13 @@ def run_epoch(
                 normalize_by_pos=focal_norm_pos,
             )
             loss_peak = logits.new_zeros(())
+            loss_sep = logits.new_zeros(())
+            nodes_xy = sample["nodes_xy"].to(device)
+            if sample.get("node_kind") is not None:
+                kinds = sample["node_kind"].to(device)
+            else:
+                kinds = torch.zeros((nodes_xy.shape[0],), dtype=torch.long, device=device)
             if float(peak_loss_weight) > 0.0:
-                nodes_xy = sample["nodes_xy"].to(device)
-                if sample.get("node_kind") is not None:
-                    kinds = sample["node_kind"].to(device)
-                else:
-                    kinds = torch.zeros((nodes_xy.shape[0],), dtype=torch.long, device=device)
                 loss_peak = junction_peak_loss(
                     logits,
                     nodes_xy,
@@ -961,6 +969,19 @@ def run_epoch(
                     contrast_weight=float(peak_contrast_weight),
                     contrast_radius=int(peak_contrast_radius),
                     contrast_margin=float(peak_contrast_margin),
+                )
+            if float(sep_loss_weight) > 0.0:
+                loss_sep = junction_separation_loss(
+                    logits,
+                    nodes_xy,
+                    kinds,
+                    image_size=int(model.image_size),
+                    min_dist=float(sep_min_dist),
+                    max_dist=float(sep_max_dist),
+                    margin=float(sep_margin),
+                    mid_ceiling=float(sep_mid_ceiling),
+                    interior_weight=1.0,
+                    boundary_weight=0.5,
                 )
             if edge_loss_mode == "all_pairs":
                 gt_nodes = sample["nodes_xy"].to(device)
@@ -1018,6 +1039,7 @@ def run_epoch(
                 + boundary_weight * loss_bnd
                 + edge_loss_weight * loss_edge
                 + float(peak_loss_weight) * loss_peak
+                + float(sep_loss_weight) * loss_sep
             )
             if train:
                 (loss / float(accum)).backward()
@@ -1066,11 +1088,12 @@ def run_epoch(
         total_bnd += float(loss_bnd.item())
         total_edge += float(loss_edge.item())
         total_peak += float(loss_peak.item())
+        total_sep += float(loss_sep.item())
         n += 1
         if log_every and n % log_every == 0:
             print(
                 f"  step {n}: loss={total / n:.4f} (int={total_int / n:.4f} bnd={total_bnd / n:.4f} "
-                f"edge={total_edge / n:.4f} peak={total_peak / n:.4f})",
+                f"edge={total_edge / n:.4f} peak={total_peak / n:.4f} sep={total_sep / n:.4f})",
                 flush=True,
             )
 
@@ -1089,6 +1112,7 @@ def run_epoch(
         "loss_bnd": total_bnd / denom,
         "loss_edge": total_edge / denom,
         "loss_peak": total_peak / denom,
+        "loss_sep": total_sep / denom,
         "n": n,
     }
     if (not train) and eval_decode and decode_tiles > 0:
@@ -1223,6 +1247,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--peak-contrast-weight", type=float, default=0.5)
     parser.add_argument("--peak-contrast-radius", type=int, default=3)
     parser.add_argument("--peak-contrast-margin", type=float, default=0.20)
+    parser.add_argument(
+        "--sep-loss-weight",
+        type=float,
+        default=0.0,
+        help="Weight of nearby-junction midpoint valley loss (0 disables).",
+    )
+    parser.add_argument("--sep-min-dist", type=float, default=4.0)
+    parser.add_argument("--sep-max-dist", type=float, default=12.0)
+    parser.add_argument("--sep-margin", type=float, default=0.18)
+    parser.add_argument("--sep-mid-ceiling", type=float, default=0.28)
     parser.add_argument("--sigma", type=float, default=1.5, help="Junction heatmap Gaussian sigma.")
     parser.add_argument(
         "--focal-norm-pos",
@@ -1453,6 +1487,11 @@ def main(argv: list[str] | None = None) -> int:
         peak_contrast_weight=args.peak_contrast_weight,
         peak_contrast_radius=args.peak_contrast_radius,
         peak_contrast_margin=args.peak_contrast_margin,
+        sep_loss_weight=args.sep_loss_weight,
+        sep_min_dist=args.sep_min_dist,
+        sep_max_dist=args.sep_max_dist,
+        sep_margin=args.sep_margin,
+        sep_mid_ceiling=args.sep_mid_ceiling,
         edge_loss_mode=args.edge_loss_mode,
         max_edge_len_frac=args.max_edge_len_frac,
         all_pairs_pos_weight=args.all_pairs_pos_weight,
@@ -1529,7 +1568,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             f"epoch {epoch}/{args.epochs} ({ep_s:.1f}s): "
-            f"train_loss={tr['loss']:.4f}(int={tr['loss_int']:.3f},edge={tr['loss_edge']:.3f},peak={tr.get('loss_peak', 0.0):.3f}) "
+            f"train_loss={tr['loss']:.4f}(int={tr['loss_int']:.3f},edge={tr['loss_edge']:.3f},peak={tr.get('loss_peak', 0.0):.3f},sep={tr.get('loss_sep', 0.0):.3f}) "
             f"val_loss={va['loss']:.4f}(int={va['loss_int']:.3f},edge={va['loss_edge']:.3f})"
             f"{dec_str} lr={lr_now:.6g}",
             flush=True,

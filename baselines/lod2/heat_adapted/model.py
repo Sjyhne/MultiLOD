@@ -973,6 +973,84 @@ def junction_peak_loss(
     return (per * weights).sum() / weights.sum().clamp_min(1.0)
 
 
+def junction_separation_loss(
+    logits: torch.Tensor,
+    nodes_xy: torch.Tensor,
+    node_kind: torch.Tensor,
+    *,
+    image_size: int,
+    min_dist: float = 4.0,
+    max_dist: float = 12.0,
+    margin: float = 0.18,
+    mid_ceiling: float = 0.28,
+    interior_weight: float = 1.0,
+    boundary_weight: float = 0.5,
+) -> torch.Tensor:
+    """Force a heat valley between nearby same-channel GT junctions.
+
+    Sandvika graphs often place two junctions 4–12 px apart. A wide Gaussian
+    (or a smoothed prediction) turns that pair into one ridge, and decode then
+    keeps a single peak. For every same-channel pair in ``[min_dist, max_dist]``
+    this term:
+    1. pulls both endpoints up, and
+    2. pushes the midpoint below ``min(endpoint heats) - margin`` and below
+       ``mid_ceiling``.
+    Pairs closer than ``min_dist`` are skipped: NMS cannot keep two peaks there.
+    Empty graphs and tiles with no qualifying pair return 0.
+    """
+    if logits.ndim == 4:
+        if logits.shape[0] != 1:
+            raise ValueError(f"junction_separation_loss expects batch 1, got {tuple(logits.shape)}")
+        logits = logits[0]
+    if logits.ndim != 3 or logits.shape[0] != 2:
+        raise ValueError(f"logits must be (2,H,W) or (1,2,H,W), got {tuple(logits.shape)}")
+    if nodes_xy.numel() == 0:
+        return logits.sum() * 0.0
+
+    xy = nodes_xy.to(device=logits.device, dtype=logits.dtype).reshape(-1, 2)
+    kinds = node_kind.to(device=logits.device).reshape(-1).long()
+    if kinds.numel() != xy.shape[0]:
+        kinds = torch.zeros((xy.shape[0],), dtype=torch.long, device=logits.device)
+    kinds = kinds.clamp(0, 1)
+    n = int(xy.shape[0])
+    if n < 2:
+        return logits.sum() * 0.0
+
+    delta = xy[:, None, :] - xy[None, :, :]
+    dist = torch.sqrt((delta * delta).sum(dim=-1).clamp_min(0.0))
+    same = kinds[:, None] == kinds[None, :]
+    triu = torch.triu(torch.ones((n, n), dtype=torch.bool, device=logits.device), diagonal=1)
+    pair_mask = triu & same & (dist >= float(min_dist)) & (dist <= float(max_dist))
+    if not bool(pair_mask.any()):
+        return logits.sum() * 0.0
+
+    ia, ib = torch.where(pair_mask)
+    xa = xy[ia]
+    xb = xy[ib]
+    mid = 0.5 * (xa + xb)
+    ch = kinds[ia]
+
+    heat = torch.sigmoid(logits)
+    sampled = _sample_map_at_xy(heat, torch.cat([xa, xb, mid], dim=0), image_size=image_size)
+    n_pair = int(ia.numel())
+    heat_a = sampled[:n_pair].gather(1, ch.view(-1, 1)).squeeze(1)
+    heat_b = sampled[n_pair : 2 * n_pair].gather(1, ch.view(-1, 1)).squeeze(1)
+    heat_m = sampled[2 * n_pair :].gather(1, ch.view(-1, 1)).squeeze(1)
+
+    endpoint_floor = torch.minimum(heat_a, heat_b)
+    valley = F.relu(heat_m - (endpoint_floor - float(margin)))
+    ceiling = F.relu(heat_m - float(mid_ceiling))
+    # Keep both ends alive so a valley is not obtained by wiping the junctions.
+    ends = F.relu(0.55 - heat_a) + F.relu(0.55 - heat_b)
+    per = valley + ceiling + 0.5 * ends
+    weights = torch.where(
+        ch == 1,
+        torch.full_like(per, float(boundary_weight)),
+        torch.full_like(per, float(interior_weight)),
+    )
+    return (per * weights).sum() / weights.sum().clamp_min(1.0)
+
+
 def nms_peaks(
     heat: torch.Tensor,
     *,
