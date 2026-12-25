@@ -37,6 +37,7 @@ from baselines.lod2.heat_adapted.geometry import render_corner_heatmaps
 from baselines.lod2.heat_adapted.model import (
     HeatAdaptedNet,
     focal_heatmap_loss,
+    junction_peak_loss,
     nms_peaks,
     score_edges,
 )
@@ -868,6 +869,10 @@ def run_epoch(
     neg_ratio: float = 3.0,
     density_reweight: bool = True,
     focal_norm_pos: bool = False,
+    peak_loss_weight: float = 0.0,
+    peak_contrast_weight: float = 0.5,
+    peak_contrast_radius: int = 3,
+    peak_contrast_margin: float = 0.20,
     edge_loss_mode: str = "miner",
     max_edge_len_frac: float = 0.55,
     all_pairs_pos_weight: float = 3.0,
@@ -904,6 +909,7 @@ def run_epoch(
     total_int = 0.0
     total_bnd = 0.0
     total_edge = 0.0
+    total_peak = 0.0
     n = 0
 
     accum = max(1, int(grad_accum))
@@ -938,6 +944,24 @@ def run_epoch(
                 density_reweight=False,
                 normalize_by_pos=focal_norm_pos,
             )
+            loss_peak = logits.new_zeros(())
+            if float(peak_loss_weight) > 0.0:
+                nodes_xy = sample["nodes_xy"].to(device)
+                if sample.get("node_kind") is not None:
+                    kinds = sample["node_kind"].to(device)
+                else:
+                    kinds = torch.zeros((nodes_xy.shape[0],), dtype=torch.long, device=device)
+                loss_peak = junction_peak_loss(
+                    logits,
+                    nodes_xy,
+                    kinds,
+                    image_size=int(model.image_size),
+                    interior_weight=1.0,
+                    boundary_weight=0.5,
+                    contrast_weight=float(peak_contrast_weight),
+                    contrast_radius=int(peak_contrast_radius),
+                    contrast_margin=float(peak_contrast_margin),
+                )
             if edge_loss_mode == "all_pairs":
                 gt_nodes = sample["nodes_xy"].to(device)
                 gt_edges = (
@@ -993,6 +1017,7 @@ def run_epoch(
                 interior_weight * loss_int
                 + boundary_weight * loss_bnd
                 + edge_loss_weight * loss_edge
+                + float(peak_loss_weight) * loss_peak
             )
             if train:
                 (loss / float(accum)).backward()
@@ -1040,10 +1065,12 @@ def run_epoch(
         total_int += float(loss_int.item())
         total_bnd += float(loss_bnd.item())
         total_edge += float(loss_edge.item())
+        total_peak += float(loss_peak.item())
         n += 1
         if log_every and n % log_every == 0:
             print(
-                f"  step {n}: loss={total / n:.4f} (int={total_int / n:.4f} bnd={total_bnd / n:.4f} edge={total_edge / n:.4f})",
+                f"  step {n}: loss={total / n:.4f} (int={total_int / n:.4f} bnd={total_bnd / n:.4f} "
+                f"edge={total_edge / n:.4f} peak={total_peak / n:.4f})",
                 flush=True,
             )
 
@@ -1061,6 +1088,7 @@ def run_epoch(
         "loss_int": total_int / denom,
         "loss_bnd": total_bnd / denom,
         "loss_edge": total_edge / denom,
+        "loss_peak": total_peak / denom,
         "n": n,
     }
     if (not train) and eval_decode and decode_tiles > 0:
@@ -1084,9 +1112,41 @@ def run_epoch(
     return result
 
 
+def checkpoint_image_size(ckpt: dict) -> int:
+    """Image size that ``HeatAdaptedNet.from_checkpoint`` will build."""
+    arch = ckpt.get("arch")
+    if isinstance(arch, dict):
+        return int(arch.get("image_size", 256))
+    args = ckpt.get("args", {}) or {}
+    return int(args.get("image_size", 256))
+
+
+def should_decode_val(select_by: str, val_decode_every: int, epoch: int) -> bool:
+    """Node- and edge-F1 selection need a decode on every validation epoch."""
+    if select_by in ("edge_f1", "node_f1"):
+        return True
+    return int(val_decode_every) > 0 and (int(epoch) % int(val_decode_every) == 0)
+
+
+def node_f1_checkpoint_improves(
+    node_f1: float,
+    edge_f1: float,
+    best_node_f1: float,
+    best_edge_f1: float,
+) -> bool:
+    """True when this epoch should replace ``best.pt`` under node-F1 selection."""
+    return (node_f1 > best_node_f1) or (node_f1 == best_node_f1 and edge_f1 > best_edge_f1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="Optional checkpoint to fine-tune. Architecture is taken from the checkpoint.",
+    )
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
@@ -1154,6 +1214,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interior-weight", type=float, default=1.0)
     parser.add_argument("--boundary-weight", type=float, default=0.25)
     parser.add_argument("--edge-loss-weight", type=float, default=1.0)
+    parser.add_argument(
+        "--peak-loss-weight",
+        type=float,
+        default=0.0,
+        help="Weight of GT-junction peak BCE + local-contrast loss (0 disables).",
+    )
+    parser.add_argument("--peak-contrast-weight", type=float, default=0.5)
+    parser.add_argument("--peak-contrast-radius", type=int, default=3)
+    parser.add_argument("--peak-contrast-margin", type=float, default=0.20)
     parser.add_argument("--sigma", type=float, default=1.5, help="Junction heatmap Gaussian sigma.")
     parser.add_argument(
         "--focal-norm-pos",
@@ -1212,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--early-stop-patience", type=int, default=15, help="0 disables.")
 
     # Checkpoint selection & fast val decode
-    parser.add_argument("--select-by", choices=("edge_f1", "val_loss"), default="edge_f1")
+    parser.add_argument("--select-by", choices=("edge_f1", "node_f1", "val_loss"), default="edge_f1")
     parser.add_argument("--val-decode-every", type=int, default=1)
     parser.add_argument("--val-decode-stride", type=int, default=5)
     parser.add_argument("--val-decode-peak", type=float, default=0.30)
@@ -1232,6 +1301,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args.output.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
+
+    init_ckpt = None
+    if args.init_from is not None:
+        init_ckpt = torch.load(args.init_from, map_location="cpu", weights_only=False)
+        ckpt_size = checkpoint_image_size(init_ckpt)
+        if int(args.image_size) != ckpt_size:
+            raise SystemExit(
+                f"--init-from {args.init_from} image size {ckpt_size} "
+                f"!= --image-size {int(args.image_size)}; refusing to train with mismatched targets"
+            )
 
     if args.cache_dir is not None:
         train_ds = CachedHeatDataset(
@@ -1318,31 +1397,35 @@ def main(argv: list[str] | None = None) -> int:
     val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
 
     torch.manual_seed(args.seed)
-    head_bias = args.head_bias_init if args.focal_norm_pos else None
-    model = HeatAdaptedNet(
-        image_size=args.image_size,
-        edge_hidden=args.edge_hidden,
-        norm=args.norm,
-        edge_head=args.edge_head,
-        loi_points=args.loi_points,
-        edge_feat_dim=args.edge_feat_dim,
-        head_bias_init=head_bias,
-        backbone=args.backbone,
-        pretrained_backbone=args.pretrained_backbone,
-        fpn_dim=args.fpn_dim,
-        transformer_dim=args.transformer_dim,
-        transformer_heads=args.transformer_heads,
-        transformer_layers=args.transformer_layers,
-        transformer_ffn_dim=args.transformer_ffn_dim,
-        transformer_dropout=args.transformer_dropout,
-        stage2_k_mult=args.stage2_k_mult,
-        stage2_k_min=args.stage2_k_min,
-        stage2_k_max=args.stage2_k_max,
-        geom_pe_freqs=args.geom_pe_freqs,
-        refine_weight=args.refine_weight,
-        sam21_variant=args.sam21_variant,
-        sam21_checkpoint=args.sam21_checkpoint,
-    ).to(device)
+    if init_ckpt is not None:
+        model = HeatAdaptedNet.from_checkpoint(init_ckpt, device=device)
+        print(f"fine-tune init from {args.init_from} epoch={init_ckpt.get('epoch')}", flush=True)
+    else:
+        head_bias = args.head_bias_init if args.focal_norm_pos else None
+        model = HeatAdaptedNet(
+            image_size=args.image_size,
+            edge_hidden=args.edge_hidden,
+            norm=args.norm,
+            edge_head=args.edge_head,
+            loi_points=args.loi_points,
+            edge_feat_dim=args.edge_feat_dim,
+            head_bias_init=head_bias,
+            backbone=args.backbone,
+            pretrained_backbone=args.pretrained_backbone,
+            fpn_dim=args.fpn_dim,
+            transformer_dim=args.transformer_dim,
+            transformer_heads=args.transformer_heads,
+            transformer_layers=args.transformer_layers,
+            transformer_ffn_dim=args.transformer_ffn_dim,
+            transformer_dropout=args.transformer_dropout,
+            stage2_k_mult=args.stage2_k_mult,
+            stage2_k_min=args.stage2_k_min,
+            stage2_k_max=args.stage2_k_max,
+            geom_pe_freqs=args.geom_pe_freqs,
+            refine_weight=args.refine_weight,
+            sam21_variant=args.sam21_variant,
+            sam21_checkpoint=args.sam21_checkpoint,
+        ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"model params={n_params:,} arch={model.arch_config()}", flush=True)
 
@@ -1366,6 +1449,10 @@ def main(argv: list[str] | None = None) -> int:
         neg_ratio=args.neg_ratio,
         density_reweight=args.density_reweight,
         focal_norm_pos=args.focal_norm_pos,
+        peak_loss_weight=args.peak_loss_weight,
+        peak_contrast_weight=args.peak_contrast_weight,
+        peak_contrast_radius=args.peak_contrast_radius,
+        peak_contrast_margin=args.peak_contrast_margin,
         edge_loss_mode=args.edge_loss_mode,
         max_edge_len_frac=args.max_edge_len_frac,
         all_pairs_pos_weight=args.all_pairs_pos_weight,
@@ -1407,9 +1494,7 @@ def main(argv: list[str] | None = None) -> int:
             neg_generator=train_neg_generator,
             **epoch_kwargs,
         )
-        do_decode = (args.select_by == "edge_f1") or (
-            args.val_decode_every > 0 and (epoch % args.val_decode_every == 0)
-        )
+        do_decode = should_decode_val(args.select_by, args.val_decode_every, epoch)
         va = run_epoch(
             model,
             val_loader,
@@ -1444,7 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             f"epoch {epoch}/{args.epochs} ({ep_s:.1f}s): "
-            f"train_loss={tr['loss']:.4f}(int={tr['loss_int']:.3f},edge={tr['loss_edge']:.3f}) "
+            f"train_loss={tr['loss']:.4f}(int={tr['loss_int']:.3f},edge={tr['loss_edge']:.3f},peak={tr.get('loss_peak', 0.0):.3f}) "
             f"val_loss={va['loss']:.4f}(int={va['loss_int']:.3f},edge={va['loss_edge']:.3f})"
             f"{dec_str} lr={lr_now:.6g}",
             flush=True,
@@ -1462,6 +1547,7 @@ def main(argv: list[str] | None = None) -> int:
 
         best_loss = min(best_loss, float(va["loss"]))
         improved = False
+        skip_selection = False
         if args.select_by == "edge_f1" and "edge_f1" in va:
             ef1 = float(va["edge_f1"])
             nf1 = float(va["node_f1"])
@@ -1469,11 +1555,29 @@ def main(argv: list[str] | None = None) -> int:
                 best_edge_f1 = ef1
                 best_node_f1 = nf1
                 improved = True
+        elif args.select_by == "node_f1":
+            if "node_f1" not in va:
+                # Do not fall back to val loss: that can overwrite best.pt
+                # with a checkpoint that was never scored on node F1.
+                skip_selection = True
+                print(
+                    f"epoch {epoch}: skip checkpoint selection; node_f1 missing from validation",
+                    flush=True,
+                )
+            else:
+                nf1 = float(va["node_f1"])
+                ef1 = float(va.get("edge_f1", -1.0))
+                if node_f1_checkpoint_improves(nf1, ef1, best_node_f1, best_edge_f1):
+                    best_edge_f1 = ef1
+                    best_node_f1 = nf1
+                    improved = True
         else:
             if float(va["loss"]) <= best_loss:
                 improved = True
 
-        if improved:
+        if skip_selection:
+            pass
+        elif improved:
             bad_epochs = 0
             torch.save(ckpt, args.output / "best.pt")
         else:
